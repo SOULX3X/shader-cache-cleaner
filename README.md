@@ -94,7 +94,7 @@ For the isolated interactive test run `cargo test --locked desktop_fixture::desk
 
 Cargo.toml is the canonical application version. Update its version, Cargo.lock, app.manifest and RELEASE_NOTES.md together for the next semantic version (for example 1.0.1). Run cargo check to refresh Cargo.lock, then run build.bat and commit the changes.
 
-GitHub Actions runs formatting, linting, tests and builds on pushes and pull requests. A push to the default branch publishes a release only when the Cargo version differs from the previous branch tip (or on the initial push). The release job creates the matching version tag at the tested commit, uploads the executable, ZIP and SHA-256 checksums, and preserves existing releases. Ordinary changes at the same version never create or replace a published release. Tags and workflow-dispatch builds alone do not publish releases.
+GitHub Actions runs formatting, linting, tests and builds on pushes and pull requests. A push to the default branch publishes a release only when the Cargo version has no matching release tag. Unpublished versions can be retried by pushing a fix. The release job creates the matching version tag at the tested commit, uploads the executable, ZIP and SHA-256 checksums, and preserves existing releases. Ordinary changes at the same version never create or replace a published release. Tags and workflow-dispatch builds alone do not publish releases.
 
 ## License
 

@@ -27,7 +27,6 @@ jobs:
         id: version
         shell: pwsh
         env:
-          BEFORE: ${{ github.event.before }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           $version = (cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).packages[0].version
@@ -37,19 +36,16 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
           $publish = $false
           if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF -eq "refs/heads/$env:DEFAULT_BRANCH") {
-            if ($env:BEFORE -match '^0+$') {
-              $publish = $true
-            } else {
-              $previous = git show "${env:BEFORE}:Cargo.toml"
-              if ($LASTEXITCODE -ne 0) { throw 'Unable to inspect previous version' }
-              $match = [regex]::Match(($previous -join "`n"), '(?m)^version\s*=\s*"([^"]+)"')
-              if (!$match.Success) { throw 'Previous Cargo version missing' }
-              $publish = $match.Groups[1].Value -ne $version
-            }
+            $existingTag = git tag --list "v$version"
+            if ($LASTEXITCODE -ne 0) { throw 'Unable to inspect release tags' }
+            $publish = [string]::IsNullOrWhiteSpace($existingTag)
           }
           "publish=$($publish.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
       - name: Format, lint, test and build
         shell: cmd
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: build.bat
       - name: Package portable release
         if: steps.version.outputs.publish == 'true'
