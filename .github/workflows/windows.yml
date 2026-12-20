@@ -2,7 +2,13 @@ name: Windows CI and Release
 
 on:
   push:
+    paths:
+      - Cargo.toml
+      - app.manifest
   pull_request:
+    paths:
+      - Cargo.toml
+      - app.manifest
   workflow_dispatch:
 
 permissions:
