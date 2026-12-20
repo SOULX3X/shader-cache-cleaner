@@ -1,0 +1,109 @@
+name: Windows CI and Release
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    env:
+      RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Rust and quality tools
+        run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --component rustfmt,clippy
+      - name: Resolve version and release eligibility
+        id: version
+        shell: pwsh
+        env:
+          BEFORE: ${{ github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          $version = (cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).packages[0].version
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a stable semantic version' }
+          [xml]$manifest = Get-Content app.manifest -Raw
+          if ($manifest.assembly.assemblyIdentity.version -ne "$version.0") { throw 'Application manifest and Cargo version disagree' }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          $publish = $false
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF -eq "refs/heads/$env:DEFAULT_BRANCH") {
+            if ($env:BEFORE -match '^0+$') {
+              $publish = $true
+            } else {
+              $previous = git show "${env:BEFORE}:Cargo.toml"
+              if ($LASTEXITCODE -ne 0) { throw 'Unable to inspect previous version' }
+              $match = [regex]::Match(($previous -join "`n"), '(?m)^version\s*=\s*"([^"]+)"')
+              if (!$match.Success) { throw 'Previous Cargo version missing' }
+              $publish = $match.Groups[1].Value -ne $version
+            }
+          }
+          "publish=$($publish.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+      - name: Format, lint, test and build
+        shell: cmd
+        run: build.bat
+      - name: Package portable release
+        if: steps.version.outputs.publish == 'true'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $exe = 'target/release/shader-cache-cleaner.exe'
+          if ((Get-Item $exe).VersionInfo.ProductVersion -ne $env:VERSION) { throw 'Executable version mismatch' }
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Copy-Item $exe dist/
+          $archive = "ShaderCacheCleaner-$env:VERSION-windows-x64.zip"
+          Compress-Archive -Path $exe,README.md,LICENSE -DestinationPath "dist/$archive"
+          foreach ($file in @('shader-cache-cleaner.exe', $archive)) {
+            (Get-FileHash -Algorithm SHA256 "dist/$file").Hash + "  " + $file | Set-Content -Encoding ascii "dist/$file.sha256"
+          }
+      - uses: actions/upload-artifact@v4
+        if: steps.version.outputs.publish == 'true'
+        with:
+          name: windows-x64-release
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release-v${{ needs.build.outputs.version }}
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64-release
+          path: dist
+      - name: Publish a new immutable version
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $tag already exists; leaving it unchanged."
+            exit 0
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+            echo "Tag $tag already exists; refusing to reuse it."
+            exit 1
+          fi
+          gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Shader Cache Cleaner $tag" --notes-file RELEASE_NOTES.md

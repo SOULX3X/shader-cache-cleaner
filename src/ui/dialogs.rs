@@ -1,0 +1,230 @@
+use super::*;
+use crate::config::Settings;
+
+fn right(ui: &mut Ui, actions: impl FnOnce(&mut Ui)) {
+    ui.add_space(10.);
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), 36.),
+        Layout::right_to_left(Align::Center),
+        actions,
+    );
+}
+
+fn details(ui: &mut Ui, log: &crate::logging::Log) {
+    if log.lines.is_empty() {
+        ui.label("No issues reported.");
+        return;
+    }
+    ui.collapsing("Error log and skipped items", |ui| {
+        ScrollArea::vertical().max_height(150.).show(ui, |ui| {
+            ui.add(Label::new(log.text()).wrap().selectable(true));
+        });
+    });
+}
+
+pub(super) fn show(app: &mut App, ctx: &Context, c: Colors) {
+    let Some(mut dialog) = app.dialog.take() else {
+        return;
+    };
+    let mut close = false;
+    let frame = Modal::new(Id::new(("cache-dialog", std::mem::discriminant(&dialog))))
+        .frame(card(c).inner_margin(22));
+    let modal=frame.show(ctx,|ui|{
+        ui.set_width(if matches!(dialog,Dialog::Confirm{..}){610.}else{475.});
+        ui.spacing_mut().item_spacing.y=8.;
+        match &mut dialog {
+            Dialog::Settings(s,portable)=>{
+                heading(ui,"Settings");
+                ui.horizontal(|ui|{
+                    ui.label("Theme");
+                    for (option,name) in [(Setting::System,"System"),(Setting::Light,"Light"),(Setting::Dark,"Dark")]{
+                        if ui.selectable_value(&mut s.theme,option,name).clicked(){theme(ctx,s.theme);}
+                    }
+                });
+                ui.separator();
+                ui.checkbox(&mut s.remember,"Remember selected caches");
+                ui.checkbox(&mut s.auto_scan,"Scan automatically on launch");
+                ui.checkbox(&mut s.extra_confirm,"Require an extra confirmation before cleaning");
+                ui.label(RichText::new("Every cleanup shows a list of folders for review.").color(c.muted).size(13.));
+                ui.checkbox(portable,"Portable configuration");
+                ui.label(RichText::new(if *portable{"Save preferences beside the executable."}else{"Save preferences in Local AppData."}).color(c.muted).size(13.));
+                ui.separator();
+                if ui.link("Reset settings").on_hover_text("Restore defaults and keep custom cache entries").clicked(){
+                    *s=Settings{custom:s.custom.clone(),..Default::default()};
+                    *portable=false;
+                    theme(ctx,s.theme);
+                }
+                right(ui,|ui|{
+                    if primary(ui,"Save",true).clicked(){
+                        let old=app.settings.clone();
+                        app.settings=s.clone();
+                        if !app.persist(*portable){app.settings=old;}
+                        close=true;
+                    }
+                    if secondary(ui,"Cancel","").clicked(){close=true;}
+                });
+            }
+            Dialog::Edit{index,name,path,error}=>{
+                heading(ui,if index.is_some(){"Edit custom cache"}else{"Add custom cache"});
+                ui.label("Display name");
+                ui.add(TextEdit::singleline(name).desired_width(f32::INFINITY).char_limit(80).hint_text("VIctory or XCL"));
+                ui.label("Shader cache folder");
+                ui.horizontal(|ui|{
+                    ui.add(TextEdit::singleline(path).desired_width(365.).hint_text(r"C:\Games\Example\ShaderCache"));
+                    if secondary(ui,"Browse","").clicked() && let Some(folder)=rfd::FileDialog::new().set_title("Choose a dedicated shader cache").pick_folder(){
+                        let selected=folder.to_string_lossy();
+                        *path=selected.strip_prefix(r"\\?\").unwrap_or(&selected).to_string();
+                        if name.trim().is_empty(){*name=folder.file_name().unwrap_or_default().to_string_lossy().into_owned();}
+                    }
+                });
+                ui.label(RichText::new("Custom folders are scan only in v1.0.0. Choose a dedicated shader cache subfolder. Removing the entry keeps all files.").color(c.muted));
+                if let Some(i)=*index && i<app.settings.custom.len() && ui.link("Remove entry").on_hover_text("Remove this entry from the list and keep all files").clicked(){
+                    let old=app.settings.custom.remove(i);
+                    app.selected.remove(&old.path);
+                    app.refresh_custom(ctx);
+                    close=true;
+                }
+                if !error.is_empty(){ui.colored_label(c.warn,error.as_str());}
+                right(ui,|ui|{
+                    if primary(ui,"Save cache",true).clicked(){
+                        match app.save_custom(*index,name,path){
+                            Ok(())=>{app.refresh_custom(ctx);close=true;}
+                            Err(e)=>*error=e,
+                        }
+                    }
+                    if secondary(ui,"Cancel","").clicked(){close=true;}
+                });
+            }
+            Dialog::Confirm{rows,acknowledged}=>{
+                heading(ui,"Clean these caches?");
+                preview(ui,rows,c);
+                ui.separator();
+                ui.colored_label(c.warn,"Games may stutter temporarily while shaders recompile.");
+                ui.label("Close games first. Locked, changed and read-only files stay in place. Folders are kept.");
+                let extra=app.settings.extra_confirm;
+                if extra{ui.checkbox(acknowledged,"I verified that these folders contain disposable shaders.");}
+                right(ui,|ui|{
+                    if primary(ui,"Clean now",!extra||*acknowledged).clicked(){
+                        app.start(ctx,std::mem::take(rows),true);
+                        close=true;
+                    }
+                    if secondary(ui,"Cancel","").clicked(){close=true;}
+                });
+            }
+            Dialog::Results=>{
+                let Some(r)=app.report.as_ref() else{close=true;return;};
+                heading(ui,if r.cancelled{"Cleanup cancelled"}else{"Cleanup results"});
+                let summary=r.summary();
+                ui.label(summary.lines().skip(1).collect::<Vec<_>>().join("\n"));
+                details(ui,&r.log);
+                right(ui,|ui|{
+                    if primary(ui,"Done",true).clicked(){close=true;}
+                    if secondary(ui,"Copy results","\u{e8c8}").clicked(){ctx.copy_text(format!("{summary}\n{}",r.log.text()));}
+                });
+            }
+            Dialog::ScanLog=>{
+                heading(ui,"Scan log");
+                ScrollArea::vertical().max_height(240.).show(ui,|ui|{
+                    ui.add(Label::new(app.scan.log.text()).selectable(true).wrap());
+                });
+                right(ui,|ui|{
+                    if primary(ui,"Close",true).clicked(){close=true;}
+                    if secondary(ui,"Copy log","\u{e8c8}").clicked(){ctx.copy_text(app.scan.log.text());}
+                });
+            }
+            Dialog::Adapters=>{
+                heading(ui,"Graphics adapters");
+                if app.gpus.is_empty(){ui.label("Windows returned no display devices.");}
+                ScrollArea::vertical().max_height(250.).show(ui,|ui|{
+                    for gpu in &app.gpus{
+                        ui.label(RichText::new(&gpu.name).font(bold(15.)));
+                        ui.label(format!("Driver {}",gpu.driver));
+                    }
+                });
+                right(ui,|ui|{if primary(ui,"Close",true).clicked(){close=true;}});
+            }
+        }
+    });
+    if close || modal.should_close() {
+        if matches!(dialog, Dialog::Settings(..)) {
+            theme(ctx, app.settings.theme);
+        }
+    } else {
+        app.dialog = Some(dialog);
+    }
+}
+
+// Flatten the visible range only. Large caches do not allocate a second list
+// of display strings, and this is exactly the snapshot passed to the worker.
+fn preview(ui: &mut Ui, rows: &[crate::scanner::Row], c: Colors) {
+    let count: usize = rows.iter().map(|r| r.snapshot.len()).sum();
+    let bytes = rows.iter().map(|r| r.bytes).fold(0, u64::saturating_add);
+    let names = if count == 1 { "file" } else { "files" };
+    let places = if rows.len() == 1 { "folder" } else { "folders" };
+    ui.label(format!(
+        "Permanently delete up to {} {names} ({}) from {} {places}.",
+        number(count as u64),
+        size(bytes),
+        rows.len()
+    ));
+    ui.label(
+        RichText::new("Review the files below. Hover over a path to see its full location.")
+            .color(c.muted)
+            .size(13.),
+    );
+    let height = (ui.ctx().content_rect().height() - 340.).clamp(88., 256.);
+    Frame::new()
+        .fill(c.bg)
+        .stroke(Stroke::new(1_f32, c.line))
+        .inner_margin(10)
+        .corner_radius(6)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 3.;
+            ScrollArea::vertical()
+                .id_salt("deletion-files")
+                .max_height(height)
+                .show_rows(ui, 22., count + rows.len(), |ui, range| {
+                    let mut start = 0;
+                    for row in rows {
+                        let end = start + 1 + row.snapshot.len();
+                        for n in (range.start.max(start))..range.end.min(end) {
+                            let path = if n == start {
+                                row.spec.path.clone()
+                            } else {
+                                row.spec.path.join(&row.snapshot[n - start - 1].0)
+                            };
+                            let label = if n == start {
+                                RichText::new(format!(
+                                    "{}   ·   {}",
+                                    row.spec.provider(),
+                                    path.display()
+                                ))
+                                .font(bold(13.))
+                            } else {
+                                let (relative, stamp) = &row.snapshot[n - start - 1];
+                                RichText::new(format!(
+                                    "{}    ·    {}",
+                                    size(stamp.allocation),
+                                    relative.display()
+                                ))
+                                .size(13.)
+                                .color(c.muted)
+                            };
+                            ui.allocate_ui_with_layout(
+                                vec2(ui.available_width() - 10., 22.),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    ui.add(Label::new(label).truncate().selectable(true))
+                                        .on_hover_text(path.display().to_string());
+                                },
+                            );
+                        }
+                        start = end;
+                        if start >= range.end {
+                            break;
+                        }
+                    }
+                });
+        });
+}

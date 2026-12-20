@@ -1,0 +1,101 @@
+# Shader Cache Cleaner
+
+**Windows 10 and 11 · x86-64 · Portable · MIT License**
+
+A portable Rust and egui utility for inspecting and clearing local GPU shader caches. The executable runs as the current user, makes no network requests, collects no telemetry and installs no service. Its OpenGL renderer requires a working graphics driver.
+
+[![Windows CI](https://github.com/SOULX3X/shader-cache-cleaner/actions/workflows/windows.yml/badge.svg)](https://github.com/SOULX3X/shader-cache-cleaner/actions/workflows/windows.yml)
+[![Latest release](https://img.shields.io/github/v/release/SOULX3X/shader-cache-cleaner)](https://github.com/SOULX3X/shader-cache-cleaner/releases/latest)
+
+## Download
+
+Download the EXE or portable ZIP from [GitHub Releases](https://github.com/SOULX3X/shader-cache-cleaner/releases/latest). Extract the ZIP if applicable and launch the executable. A standard Windows user account is sufficient.
+
+> **Unsigned Windows executable:** Shader Cache Cleaner is distributed without an Authenticode signature. Microsoft Defender Antivirus may incorrectly flag the executable (false positive), and Defender SmartScreen or Smart App Control may warn or block it because of its publisher or reputation. A detection is not automatically a false positive. Download only from the official release, compare the published SHA-256 checksum, and submit suspected false positives to [Microsoft for analysis](https://www.microsoft.com/en-us/wdsi/filesubmission).
+
+## Features
+
+- Direct3D and NVIDIA cache cleanup with an explicit file preview.
+- Scan-only AMD, Intel, Steam and custom cache discovery.
+- GPU and driver information, allocated disk size and actual recovery totals.
+- Background scanning, cancellation, error logs and local portable settings.
+- Windows-native caption controls and system-aware light and dark themes.
+
+## Use
+
+1. Run `shader-cache-cleaner.exe`. Use **Scan** to refresh the inventory. With automatic scanning off, startup lists available folders without measuring them.
+2. Check each row's provider, size and path. Hover over a shortened path for its full location. Click the folder icon to open it. Click the GPU line to see all present display adapters and driver versions reported by Windows SetupAPI.
+3. Close games and applications using the selected caches. Select individual entries, use **Select All**, or choose **Clean** on one row. **Clean All** and **Select All** include verified Direct3D and NVIDIA rows only. All other folders are scan only, even if a previous version remembered their selection.
+4. Review the file list and folder paths in the confirmation dialog. Hover over long paths for the full location. **Clean now** permanently removes eligible files, bypassing the Recycle Bin. Recompiling shaders may cause temporary stutter. Clearing caches routinely can be counterproductive.
+5. **Cancel** stops further work between entries. Completed deletions remain in effect. Cleanup starts a separate inventory that can also be cancelled. **Results** reopens the last report. Expand the error log for details. Copied reports may contain private paths.
+
+**Cache on disk** uses file allocation reported by Windows. Hover over a size to see logical length. Remaining size is the total detected allocation, including scan-only rows, across the new inventory. An incomplete rescan is marked as such. A compressed file may have a much larger logical length. The session counter includes allocation only when deletion was confirmed. Free space measured elsewhere can differ due to filesystem metadata, snapshots, and concurrent writes.
+
+## Custom caches
+
+Choose **Add Custom Cache**, enter a label such as VIctory or XCL and use **Browse** to select a dedicated shader cache subfolder. The pencil opens the editor. **Remove entry** only changes the list. Custom entries are always scan only in this version.
+
+Use a fixed local drive and a sufficiently deep folder ending in Cache or Caches, or named Shader, Shaders, Pipelines or ShaderData. Generic Cache folders have a stricter depth check. System, profile, save, Steam installation and other sensitive locations are restricted. The app recognizes common shader formats and hash names. Unknown files and protected subtrees are retained and logged. Custom binary files need a hash-like name or a shader, pipeline or cache marker. A filename cannot establish ownership or purpose. Only register folders you know contain disposable cache data.
+
+## Cache discovery and evidence
+
+The paths below use familiar Windows shorthand. The cleaner resolves its driver roots using [Windows known folders](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shgetknownfolderpath). Editing environment variables, Steam manifests or the JSON settings cannot add a deletion root. Missing built-in paths are omitted. No GPU vendor or driver version implies that any particular directory exists. The application never creates a missing cache.
+
+| Provider | Candidate folders | Evidence |
+| --- | --- | --- |
+| Microsoft | `%LOCALAPPDATA%\D3DSCache` | [Unity Windows troubleshooting](https://docs.unity.com/en-us/engine/6000.0/manual/platform-specific/windows/develop/troubleshoot-gpu-crash) and local DirectX cache files |
+| NVIDIA | `%LOCALAPPDATA%\NVIDIA\DXCache`, `%LOCALAPPDATA%\NVIDIA\GLCache` | [UNIGINE driver PSO cache](https://developer.unigine.com/en/docs/future/editor2/shaders_precompile/) and local .nvph, .bin and .toc files |
+| NVIDIA | `%USERPROFILE%\AppData\LocalLow\NVIDIA\DXCache` | Observed locally with .nvph entries and listed by [Kudu](https://usekudu.com/cleaners/nvidia) |
+| NVIDIA | `%USERPROFILE%\AppData\LocalLow\NVIDIA\PerDriverVersion\DXCache`, `%PROGRAMDATA%\NVIDIA Corporation\NV_Cache` | [Kudu cache catalog](https://usekudu.com/cleaners/nvidia) lists these driver-dependent paths |
+| NVIDIA | `%LOCALAPPDATA%\NVIDIA\VkCache`, `%USERPROFILE%\AppData\LocalLow\NVIDIA\PerDriverVersion\GLCache` | No authoritative confirmation or local example during development. These exact paths are scan only. Vulkan may use GLCache. |
+| AMD | `%LOCALAPPDATA%\AMD\` followed by DxCache, DxcCache, GLCache or VkCache | [Unity driver shader cache table](https://docs.unity.com/en-us/engine/6000.0/manual/platform-specific/windows/develop/troubleshoot-gpu-crash) |
+| Intel | `%LOCALAPPDATA%\Intel\ShaderCache`, `%USERPROFILE%\AppData\LocalLow\Intel\ShaderCache` | [Unity](https://docs.unity.com/en-us/engine/6000.0/manual/platform-specific/windows/develop/troubleshoot-gpu-crash), [UNIGINE](https://developer.unigine.com/en/docs/future/editor2/shaders_precompile/) and local LocalLow hash files |
+| Steam | `<library>\steamapps\shadercache\<numeric AppID>` | [Intel support for per-game Steam caches](https://community.intel.com/t/shader-cache/143496/1) and [Valve discussion](https://github.com/ValveSoftware/Proton/issues/8926) |
+
+Steam discovery uses the current-user and machine registry plus conventional install locations. It parses bounded UTF-8 metadata from steamapps or config libraryfolders.vdf, handles legacy and current keys, and reads appmanifest files for names. Unnamed entries use their AppID. Steam games have separate scan-only rows. Game install directories, workshop downloads and saves are outside Steam cache discovery.
+
+## Safety and limitations
+
+Only D3DSCache and the five verified NVIDIA roots listed above accept deletion. The cleaner checks the exact catalog path and provider again at cleanup time. NVIDIA filenames must use recognized hexadecimal stems and cache extensions. Direct3D database and index files must use recognized GUID-shaped stems. Subfolders must have recognized hexadecimal names. This conservative policy may leave unfamiliar driver formats in place. Always review the preview before confirming. A file that mimics a legitimate cache entry cannot be distinguished by name alone.
+
+The original dashboard order is retained. The custom title bar uses a native Windows subclass, [non-client hit testing for Snap Layouts](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/ui/apply-snap-layout-menu) and a [DWM system backdrop](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwm_systembackdrop_type) when available. Older systems retain an opaque surface. The frame falls back to system decorations if subclass installation fails.
+
+- The scanner records metadata and retains a sorted file list only for eligible roots. It never reads shader contents. Inventory and cleanup run on a worker. Memory scales with the number of files, not the amount of shader data.
+- The path policy rejects drive roots, relative paths, UNC and device syntax, streams, ambiguous components and traversal. Directory handles stay open without delete sharing while a subtree is in use. Normalized handle paths and file identities are checked again before deletion.
+- Reparse points, junctions, symbolic links, hard-linked files, offline files and system files are excluded. Duplicate and overlapping roots are counted once. Directory depth is bounded. Only files are removed. The entire folder structure remains.
+- A new, changed, locked, read-only or inaccessible file is preserved. For recognized DirectX databases and NVIDIA data/index pairs, all present group members must pass exclusive checks before the first deletion. Deletions are individually verified, not transactional. There is no rollback or protection against every possible concurrent modification.
+- The log retains the first 200 events plus an omitted count. Read failures or missing custom entries can leave a partial inventory. Rescan after closing applications. The cleaner never closes processes, changes permissions or requests elevation.
+- Implementation references include Microsoft's [file disposition](https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-file_disposition_info), [standard allocation](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_standard_info) and [compression information](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_compression_info) APIs.
+
+## Settings
+
+Preferences default to `%LOCALAPPDATA%\ShaderCacheCleaner\settings.json`. Enabling portable mode writes `ShaderCacheCleaner.portable.json` beside the executable. That file takes precedence at launch. For portable use from the first launch, place a JSON file containing `{}` with that name beside the executable. The directory must be writable to save changes. Paths are absolute and may need editing on a new PC.
+
+System, Light and Dark modes are available. Selection persistence and startup scanning can be disabled independently. The confirmation setting adds a second check while retaining the mandatory path review. Reset restores default preferences and keeps custom entries.
+
+## Build and test
+
+Install stable Rust for `x86_64-pc-windows-msvc`, the Visual Studio C++ build tools and a Windows SDK including the resource compiler. Run `build.bat` from a Windows checkout. The equivalent checks are below.
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --all
+cargo build --release --locked
+```
+
+The release executable is `target\release\shader-cache-cleaner.exe`. The static MSVC runtime, size optimization, LTO, stripping and one code generation unit are configured in this repository. The icon and as-invoker, per-monitor DPI manifest are embedded at build time. The executable needs no adjacent runtime or asset files.
+
+Automated deletion tests create temporary fixtures only. Use `cargo test -- --nocapture` to see whether Windows denied symbolic-link creation. The separate junction and hard-link tests run without enabling Developer Mode. Do not test cleanup against real user caches.
+
+For the isolated interactive test run `cargo test --locked desktop_fixture::desktop_cleanup -- --ignored --exact --nocapture`. Only the test executable contains this fixture. It creates a new temporary directory, suppresses real Steam discovery and user preference writes, and supplies simulated known folders to the same scan and cleanup implementation. Review the simulated NVIDIA DirectX row, cancel once, then confirm that row only. Closing the test window checks that the two writable dummy files were removed and all protected and unselected data survived.
+
+## Versioning and automated releases
+
+Cargo.toml is the canonical application version. Update its version, Cargo.lock, app.manifest and RELEASE_NOTES.md together for the next semantic version (for example 1.0.1). Run cargo check to refresh Cargo.lock, then run build.bat and commit the changes.
+
+GitHub Actions runs formatting, linting, tests and builds on pushes and pull requests. A push to the default branch publishes a release only when the Cargo version differs from the previous branch tip (or on the initial push). The release job creates the matching version tag at the tested commit, uploads the executable, ZIP and SHA-256 checksums, and preserves existing releases. Ordinary changes at the same version never create or replace a published release. Tags and workflow-dispatch builds alone do not publish releases.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
