@@ -13,6 +13,9 @@ Download the EXE or portable ZIP from [GitHub Releases](https://github.com/SOULX
 
 > **Unsigned Windows executable:** Shader Cache Cleaner is distributed without an Authenticode signature. Microsoft Defender Antivirus may incorrectly flag the executable (false positive), and Defender SmartScreen or Smart App Control may warn or block it because of its publisher or reputation. A detection is not automatically a false positive. Download only from the official release, compare the published SHA-256 checksum, and submit suspected false positives to [Microsoft for analysis](https://www.microsoft.com/en-us/wdsi/filesubmission).
 
+## AI-assisted development
+
+This project was developed with assistance from generative AI tools for planning, implementation, documentation and review. The code was then inspected, tested and refined by the maintainer. Shader Cache Cleaner does not call an AI service at runtime, send data to an AI provider, or include an AI model in the distributed executable.
 ## Features
 
 - Direct3D and NVIDIA cache cleanup with an explicit file preview.
@@ -99,3 +102,4 @@ GitHub Actions runs formatting, linting, tests and builds on pushes and pull req
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
