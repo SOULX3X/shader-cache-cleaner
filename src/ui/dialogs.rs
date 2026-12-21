@@ -122,7 +122,7 @@ pub(super) fn show(app: &mut App, ctx: &Context, c: Colors) {
                         if name.trim().is_empty(){*name=folder.file_name().unwrap_or_default().to_string_lossy().into_owned();}
                     }
                 });
-                ui.label(RichText::new("Custom folders are scan only in v1.0.0. Choose a dedicated shader cache subfolder. Removing the entry keeps all files.").color(c.muted));
+                ui.label(RichText::new("Custom folders are scan only in v1.1.0. Choose a dedicated shader cache subfolder. Removing the entry keeps all files.").color(c.muted));
                 if let Some(i)=*index && i<app.settings.custom.len() && ui.link("Remove entry").on_hover_text("Remove this entry from the list and keep all files").clicked(){
                     let old=app.settings.custom.remove(i);
                     app.selected.remove(&old.path);
