@@ -1,6 +1,6 @@
 # Shader Cache Cleaner
 
-**v1.2.0 · Windows 10 and 11 · x86-64 · Portable · MIT License**
+**v1.3.0 · Windows 10 and 11 · x86-64 · Portable · MIT License**
 
 A portable Rust and egui utility for inspecting and clearing local GPU shader caches. The executable runs as the current user, contacts GitHub for update checks, collects no telemetry and installs no service. Its OpenGL renderer requires a working graphics driver.
 
@@ -25,7 +25,7 @@ This project was developed with assistance from generative AI tools for planning
 - GPU and driver information, allocated disk size and actual recovery totals.
 - Background scanning, cancellation, error logs and local portable settings.
 - Windows-native caption controls and system-aware light and dark themes.
-- Optional Desktop and Start Menu shortcuts and automatic GitHub updates.
+- Optional Desktop and Start Menu shortcuts, GitHub update confirmation, download progress and restart choices in a non-blocking corner notification.
 
 ## Use
 
@@ -102,7 +102,7 @@ For the isolated interactive test run `cargo test --locked desktop_fixture::desk
 
 ## Versioning and automated releases
 
-Cargo.toml is the canonical application version. Update its version, Cargo.lock, app.manifest and RELEASE_NOTES.md together for the next semantic version (for example 1.2.1). Run cargo check to refresh Cargo.lock, then run build.bat and commit the changes.
+Cargo.toml is the canonical application version. Update its version, Cargo.lock, app.manifest and RELEASE_NOTES.md together for the next semantic version (for example 1.3.1). Run cargo check to refresh Cargo.lock, then run build.bat and commit the changes.
 
 GitHub Actions runs formatting, linting, tests and builds only when `Cargo.toml` or `app.manifest` changes (or when manually dispatched). A push to the default branch publishes a release only when the Cargo version has no matching release tag. Unpublished versions can be retried by pushing a fix. The release job creates the matching version tag at the tested commit, uploads the executable, ZIP and SHA-256 checksums, and preserves existing releases. Ordinary changes at the same version never create or replace a published release. Tags and workflow-dispatch builds alone do not publish releases.
 
