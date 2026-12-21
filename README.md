@@ -81,7 +81,7 @@ System, Light and Dark modes are available. Selection persistence and startup sc
 
 Use **Create desktop shortcut** and **Create Start Menu shortcut** to create or remove shortcuts for the current executable. These changes apply immediately.
 
-**Check for updates on launch** is enabled by default and can be disabled in Settings. **Check for updates** also starts a manual check. The updater downloads newer stable releases from the official repository, verifies their published SHA-256 checksum, and replaces the executable at its current location once the application is idle and any unsaved Settings changes are resolved. The application restarts automatically and retains the previous executable alongside it as a recovery backup. The executable directory must be writable for automatic updates.
+**Check for updates on launch** is enabled by default and can be disabled in Settings. A dialog shows that the application is checking GitHub, and automatically closes if the application is up to date. **Check for updates** also starts a manual check. If a newer stable release is available, confirm the update to download it with a progress bar and verify its published SHA-256 checksum. Choose **Restart now** to apply the update once the application is idle and unsaved Settings changes are resolved, or **Restart later** to apply it when the application closes. A deferred download remains available through **Restart to update** in Settings. The updater replaces the executable at its current location and retains the previous executable alongside it as a recovery backup. The executable directory must be writable for updates.
 
 ## Build and test
 

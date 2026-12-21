@@ -41,7 +41,7 @@ fn shortcut_checkbox(
     }
 }
 
-fn right(ui: &mut Ui, actions: impl FnOnce(&mut Ui)) {
+pub(super) fn right(ui: &mut Ui, actions: impl FnOnce(&mut Ui)) {
     ui.add_space(10.);
     ui.allocate_ui_with_layout(
         vec2(ui.available_width(), 36.),
@@ -97,9 +97,9 @@ pub(super) fn show(app: &mut App, ctx: &Context, c: Colors) {
                 ui.separator();
                 ui.checkbox(&mut s.auto_update,"Check for updates on launch");
                 ui.add_enabled_ui(!app.updater.busy(), |ui| {
-                    if secondary(ui,"Check for updates","\u{e72c}").clicked(){app.check_updates(ctx);}
+                    if secondary(ui,app.updater.button_label(),"\u{e72c}").clicked(){app.check_updates(ctx,false);}
                 });
-                ui.label(RichText::new(&app.updater.status).color(c.muted).size(13.));
+                ui.label(RichText::new(app.updater.status()).color(c.muted).size(13.));
                 ui.separator();
                 if ui.link("Reset settings").on_hover_text("Restore defaults and keep custom cache entries").clicked(){
                     *s=Settings{custom:s.custom.clone(),..Default::default()};

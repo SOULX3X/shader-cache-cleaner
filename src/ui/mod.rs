@@ -1,5 +1,6 @@
 mod dialogs;
 mod table;
+mod update_dialog;
 use crate::{
     app::{App, Dialog},
     config::Theme as Setting,
@@ -222,5 +223,7 @@ pub fn draw(app: &mut App, ctx: &Context) {
             ui.add_space(8.);
             footer(app, ui, c);
         });
-    dialogs::show(app, ctx, c);
+    if !update_dialog::show(app, ctx, c) {
+        dialogs::show(app, ctx, c);
+    }
 }

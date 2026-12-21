@@ -9,7 +9,11 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     ptr::{null, null_mut},
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc::{self, Receiver, TryRecvError},
+    },
     time::{Duration, Instant},
 };
 use windows_sys::{
@@ -38,16 +42,39 @@ struct Release {
     prerelease: bool,
     assets: Vec<Asset>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Asset {
     name: String,
     size: usize,
     browser_download_url: String,
     digest: Option<String>,
 }
+struct Offer {
+    version: String,
+    exe: Asset,
+    checksum: Asset,
+}
 struct Update {
     version: String,
     bytes: Vec<u8>,
+}
+
+#[derive(Default)]
+struct DownloadProgress {
+    received: AtomicUsize,
+    cancelled: AtomicBool,
+}
+impl DownloadProgress {
+    fn record(&self, received: usize) -> io::Result<()> {
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Download cancelled",
+            ));
+        }
+        self.received.store(received, Ordering::Relaxed);
+        Ok(())
+    }
 }
 
 fn version(s: &str) -> Option<[u64; 3]> {
@@ -164,8 +191,14 @@ fn url_parts(url: &str) -> Option<(&str, &str)> {
     .then_some((host, &rest[host.len()..]))
 }
 
-fn fetch(url: &str, limit: usize, redirects: bool) -> Result<Vec<u8>, String> {
+fn fetch(
+    url: &str,
+    limit: usize,
+    redirects: bool,
+    mut progress: impl FnMut(usize) -> io::Result<()>,
+) -> Result<Vec<u8>, String> {
     let response = (|| -> io::Result<Vec<u8>> {
+        progress(0)?;
         let session = Http::new(unsafe {
             WinHttpOpen(
                 w!("ShaderCacheCleaner"),
@@ -179,6 +212,7 @@ fn fetch(url: &str, limit: usize, redirects: bool) -> Result<Vec<u8>, String> {
         let deadline = Instant::now() + Duration::from_secs(90);
         let mut url = url.to_owned();
         for _ in 0..4 {
+            progress(0)?;
             let (host, path) =
                 url_parts(&url).ok_or_else(|| io::Error::other("Untrusted update URL"))?;
             let connection =
@@ -287,6 +321,7 @@ fn fetch(url: &str, limit: usize, redirects: bool) -> Result<Vec<u8>, String> {
                         return Err(io::Error::other("Update response is too large"));
                     }
                     bytes.extend_from_slice(&buffer[..count as usize]);
+                    progress(bytes.len())?;
                 }
             }
         }
@@ -295,8 +330,8 @@ fn fetch(url: &str, limit: usize, redirects: bool) -> Result<Vec<u8>, String> {
     response.map_err(|e| e.to_string())
 }
 
-fn check(current: &str) -> Result<Option<Update>, String> {
-    let release: Release = serde_json::from_slice(&fetch(API, 1024 * 1024, false)?)
+fn check(current: &str) -> Result<Option<Offer>, String> {
+    let release: Release = serde_json::from_slice(&fetch(API, 1024 * 1024, false, |_| Ok(()))?)
         .map_err(|_| "Invalid GitHub release response.")?;
     let tag = release
         .tag_name
@@ -309,23 +344,38 @@ fn check(current: &str) -> Result<Option<Update>, String> {
     {
         return Ok(None);
     }
-    let exe = asset(&release, EXE, MAX_EXE)?;
-    let checksum_asset = asset(&release, CHECKSUM, 1024)?;
-    let expected = checksum(&fetch(&checksum_asset.browser_download_url, 1024, true)?)
-        .ok_or("Invalid published checksum.")?;
+    Ok(Some(Offer {
+        version: tag.into(),
+        exe: asset(&release, EXE, MAX_EXE)?.clone(),
+        checksum: asset(&release, CHECKSUM, 1024)?.clone(),
+    }))
+}
+
+fn download(offer: Offer, progress: &DownloadProgress) -> Result<Update, String> {
+    let exe = &offer.exe;
+    let expected = checksum(&fetch(
+        &offer.checksum.browser_download_url,
+        1024,
+        true,
+        |_| progress.record(0),
+    )?)
+    .ok_or("Invalid published checksum.")?;
     if let Some(digest) = &exe.digest
         && !digest.eq_ignore_ascii_case(&format!("sha256:{expected}"))
     {
         return Err("GitHub asset digest and published checksum disagree.".into());
     }
-    let bytes = fetch(&exe.browser_download_url, exe.size, true)?;
+    let bytes = fetch(&exe.browser_download_url, exe.size, true, |received| {
+        progress.record(received)
+    })?;
     if bytes.len() != exe.size || !bytes.starts_with(b"MZ") || sha256(&bytes)? != expected {
         return Err("Downloaded executable failed verification.".into());
     }
-    Ok(Some(Update {
-        version: tag.into(),
+    progress.record(bytes.len()).map_err(|e| e.to_string())?;
+    Ok(Update {
+        version: offer.version,
         bytes,
-    }))
+    })
 }
 
 fn file_id(file: &File) -> io::Result<(u32, u32, u32)> {
@@ -438,87 +488,323 @@ fn restore(backup: &Path, exe: &Path, original: io::Error) -> io::Result<()> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RestartChoice {
+    Ask,
+    Later,
+    Now,
+}
+
+enum State {
+    Idle(String),
+    Checking {
+        receiver: Receiver<Result<Option<Offer>, String>>,
+        automatic: bool,
+    },
+    Available(Offer),
+    Downloading {
+        receiver: Receiver<Result<Update, String>>,
+        progress: Arc<DownloadProgress>,
+        version: String,
+        total: usize,
+    },
+    Ready {
+        update: Update,
+        choice: RestartChoice,
+    },
+    Current,
+    Failed(String),
+}
+
+pub enum Popup {
+    Checking,
+    Available {
+        version: String,
+        size: usize,
+    },
+    Downloading {
+        version: String,
+        received: usize,
+        total: usize,
+    },
+    Ready {
+        version: String,
+    },
+    Waiting {
+        version: String,
+    },
+    Current,
+    Failed(String),
+}
+
 pub struct Updater {
     installation: Result<Installation, String>,
-    receiver: Option<Receiver<Result<Option<Update>, String>>>,
-    pending: Option<Update>,
-    pub status: String,
+    state: State,
+    show_popup: bool,
 }
 impl Default for Updater {
     fn default() -> Self {
         Self {
             installation: Installation::current().map_err(|e| e.to_string()),
-            receiver: None,
-            pending: None,
-            status: "No update check yet.".into(),
+            state: State::Idle("No update check yet.".into()),
+            show_popup: false,
         }
     }
 }
 impl Updater {
     pub fn busy(&self) -> bool {
-        self.receiver.is_some() || self.pending.is_some()
+        matches!(
+            self.state,
+            State::Checking { .. }
+                | State::Available(_)
+                | State::Downloading { .. }
+                | State::Ready {
+                    choice: RestartChoice::Ask | RestartChoice::Now,
+                    ..
+                }
+        )
     }
-    pub fn start(&mut self, ctx: &eframe::egui::Context) {
+
+    pub fn button_label(&self) -> &'static str {
+        if matches!(self.state, State::Ready { .. }) {
+            "Restart to update"
+        } else {
+            "Check for updates"
+        }
+    }
+
+    pub fn status(&self) -> String {
+        match &self.state {
+            State::Idle(text) | State::Failed(text) => text.clone(),
+            State::Checking { .. } => "Checking GitHub for updates…".into(),
+            State::Available(offer) => format!("v{} is available.", offer.version),
+            State::Downloading { version, .. } => format!("Downloading v{version}…"),
+            State::Ready { update, choice } => match choice {
+                RestartChoice::Ask => {
+                    format!("v{} is verified and ready to install.", update.version)
+                }
+                RestartChoice::Later => format!(
+                    "v{} will install when the application closes. Restart to use it sooner.",
+                    update.version
+                ),
+                RestartChoice::Now => format!(
+                    "v{} is ready. Restarting when idle. Save or cancel any unsaved changes.",
+                    update.version
+                ),
+            },
+            State::Current => "You are up to date.".into(),
+        }
+    }
+
+    pub fn popup(&self) -> Option<Popup> {
+        if !self.show_popup {
+            return None;
+        }
+        match &self.state {
+            State::Checking { .. } => Some(Popup::Checking),
+            State::Available(offer) => Some(Popup::Available {
+                version: offer.version.clone(),
+                size: offer.exe.size,
+            }),
+            State::Downloading {
+                version,
+                progress,
+                total,
+                ..
+            } => Some(Popup::Downloading {
+                version: version.clone(),
+                received: progress.received.load(Ordering::Relaxed),
+                total: *total,
+            }),
+            State::Ready {
+                update,
+                choice: RestartChoice::Now,
+            } => Some(Popup::Waiting {
+                version: update.version.clone(),
+            }),
+            State::Ready { update, .. } => Some(Popup::Ready {
+                version: update.version.clone(),
+            }),
+            State::Current => Some(Popup::Current),
+            State::Failed(error) => Some(Popup::Failed(error.clone())),
+            State::Idle(_) => None,
+        }
+    }
+
+    pub fn start(&mut self, ctx: &eframe::egui::Context, automatic: bool) {
         if self.busy() {
+            return;
+        }
+        self.show_popup = true;
+        if matches!(self.state, State::Ready { .. }) {
+            // A deferred download can be used again without another network request.
             return;
         }
         let (sender, receiver) = mpsc::channel();
         let ctx = ctx.clone();
-        match std::thread::Builder::new()
+        self.state = match std::thread::Builder::new()
             .name("update-check".into())
             .spawn(move || {
                 let _ = sender.send(check(env!("CARGO_PKG_VERSION")));
                 ctx.request_repaint();
             }) {
-            Ok(_) => {
-                self.receiver = Some(receiver);
-                self.status = "Checking GitHub and downloading any new release…".into();
+            Ok(_) => State::Checking {
+                receiver,
+                automatic,
+            },
+            Err(e) => State::Failed(format!("Could not start update check: {e}")),
+        };
+    }
+
+    pub fn approve(&mut self, ctx: &eframe::egui::Context) {
+        if !matches!(self.state, State::Available(_)) {
+            return;
+        }
+        let State::Available(offer) =
+            std::mem::replace(&mut self.state, State::Idle(String::new()))
+        else {
+            unreachable!()
+        };
+        let version = offer.version.clone();
+        let total = offer.exe.size;
+        let progress = Arc::new(DownloadProgress::default());
+        let worker_progress = progress.clone();
+        let (sender, receiver) = mpsc::channel();
+        let ctx = ctx.clone();
+        self.state = match std::thread::Builder::new()
+            .name("update-download".into())
+            .spawn(move || {
+                let _ = sender.send(download(offer, &worker_progress));
+                ctx.request_repaint();
+            }) {
+            Ok(_) => State::Downloading {
+                receiver,
+                progress,
+                version,
+                total,
+            },
+            Err(e) => State::Failed(format!("Could not start update download: {e}")),
+        };
+    }
+
+    pub fn dismiss(&mut self) {
+        self.show_popup = false;
+        match &mut self.state {
+            State::Checking { .. } => self.state = State::Idle("Update check cancelled.".into()),
+            State::Available(_) => self.state = State::Idle("Update skipped.".into()),
+            State::Downloading { progress, .. } => {
+                progress.cancelled.store(true, Ordering::Relaxed);
+                self.state = State::Idle("Update download cancelled.".into());
             }
-            Err(e) => self.status = format!("Could not start update check: {e}"),
+            State::Ready { choice, .. } => *choice = RestartChoice::Later,
+            _ => {}
         }
     }
+
+    pub fn restart_now(&mut self, show_waiting: bool) {
+        if let State::Ready { choice, .. } = &mut self.state {
+            *choice = RestartChoice::Now;
+            self.show_popup = show_waiting;
+        }
+    }
+
+    pub fn pending_on_exit(&self) -> bool {
+        matches!(
+            self.state,
+            State::Ready {
+                choice: RestartChoice::Later | RestartChoice::Now,
+                ..
+            }
+        )
+    }
+
+    fn apply(&mut self, restart: bool) -> Result<(), String> {
+        let State::Ready { update, .. } =
+            std::mem::replace(&mut self.state, State::Idle(String::new()))
+        else {
+            return Err("No downloaded update.".into());
+        };
+        self.show_popup = false;
+        self.installation
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|installation| {
+                installation
+                    .install(&update.bytes, |_| {
+                        if restart {
+                            Command::new(&installation.exe).spawn()?;
+                        }
+                        Ok(())
+                    })
+                    .map_err(|e| e.to_string())
+            })
+    }
+
+    pub fn install_on_exit(&mut self) -> Result<(), String> {
+        if self.pending_on_exit() {
+            self.apply(false)
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn poll(&mut self, ctx: &eframe::egui::Context, can_restart: bool) -> bool {
-        if let Some(receiver) = &self.receiver {
-            match receiver.try_recv() {
-                Ok(Ok(Some(update))) => {
-                    self.status = format!(
-                        "v{} verified. Restarting when idle. Save or cancel any unsaved changes.",
-                        update.version
-                    );
-                    self.pending = Some(update);
-                    self.receiver = None;
-                }
+        let next = match &self.state {
+            State::Checking {
+                receiver,
+                automatic,
+            } => match receiver.try_recv() {
+                Ok(Ok(Some(offer))) => Some(State::Available(offer)),
                 Ok(Ok(None)) => {
-                    self.status = "You are up to date.".into();
-                    self.receiver = None;
+                    self.show_popup = !automatic;
+                    Some(State::Current)
                 }
-                Ok(Err(e)) => {
-                    self.status = format!("Update check failed: {e}");
-                    self.receiver = None;
-                }
+                Ok(Err(e)) => Some(State::Failed(format!("Update check failed: {e}"))),
                 Err(TryRecvError::Disconnected) => {
-                    self.status = "Update check stopped unexpectedly.".into();
-                    self.receiver = None;
+                    Some(State::Failed("Update check stopped unexpectedly.".into()))
                 }
-                Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(200)),
-            }
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                    None
+                }
+            },
+            State::Downloading { receiver, .. } => match receiver.try_recv() {
+                Ok(Ok(update)) => Some(State::Ready {
+                    update,
+                    choice: RestartChoice::Ask,
+                }),
+                Ok(Err(e)) => Some(State::Failed(format!("Update download failed: {e}"))),
+                Err(TryRecvError::Disconnected) => Some(State::Failed(
+                    "Update download stopped unexpectedly.".into(),
+                )),
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                    None
+                }
+            },
+            _ => None,
+        };
+        if let Some(next) = next {
+            self.state = next;
         }
-        if can_restart && let Some(update) = self.pending.take() {
-            let result = self
-                .installation
-                .as_ref()
-                .map_err(Clone::clone)
-                .and_then(|i| {
-                    i.install(&update.bytes, |_| Command::new(&i.exe).spawn().map(|_| ()))
-                        .map_err(|e| e.to_string())
-                });
-            match result {
-                Ok(()) => return true,
-                Err(e) => self.status = format!("Could not install update: {e}"),
+        if matches!(
+            self.state,
+            State::Ready {
+                choice: RestartChoice::Now,
+                ..
             }
-        }
-        if self.pending.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(250));
+        ) {
+            if can_restart {
+                match self.apply(true) {
+                    Ok(()) => return true,
+                    Err(e) => {
+                        self.state = State::Failed(format!("Could not install update: {e}"));
+                        self.show_popup = true;
+                    }
+                }
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
         }
         false
     }
@@ -528,6 +814,147 @@ impl Updater {
 mod tests {
     use super::*;
     use std::fs;
+
+    fn test_updater(state: State) -> Updater {
+        Updater {
+            installation: Err("Test installation unavailable".into()),
+            state,
+            show_popup: true,
+        }
+    }
+
+    #[test]
+    fn check_only_offers_update_and_never_downloads_without_approval() {
+        let (sender, receiver) = mpsc::channel();
+        let offer = Offer {
+            version: "9.0.0".into(),
+            exe: Asset {
+                name: EXE.into(),
+                size: 100,
+                browser_download_url: String::new(),
+                digest: None,
+            },
+            checksum: Asset {
+                name: CHECKSUM.into(),
+                size: 92,
+                browser_download_url: String::new(),
+                digest: None,
+            },
+        };
+        let mut updater = test_updater(State::Checking {
+            receiver,
+            automatic: true,
+        });
+        let ctx = eframe::egui::Context::default();
+        assert!(matches!(updater.popup(), Some(Popup::Checking)));
+        sender.send(Ok(Some(offer))).unwrap();
+        assert!(!updater.poll(&ctx, true));
+        assert!(matches!(
+            updater.popup(),
+            Some(Popup::Available { size: 100, .. })
+        ));
+        assert!(!updater.poll(&ctx, true));
+        assert!(matches!(updater.state, State::Available(_)));
+        updater.dismiss();
+        assert!(updater.popup().is_none());
+        assert!(!updater.busy());
+    }
+
+    #[test]
+    fn startup_dismisses_up_to_date_but_manual_check_reports_it() {
+        for automatic in [true, false] {
+            let (sender, receiver) = mpsc::channel();
+            let mut updater = test_updater(State::Checking {
+                receiver,
+                automatic,
+            });
+            sender.send(Ok(None)).unwrap();
+            assert!(!updater.poll(&eframe::egui::Context::default(), true));
+            assert_eq!(updater.popup().is_none(), automatic);
+            assert_eq!(updater.status(), "You are up to date.");
+        }
+    }
+
+    #[test]
+    fn download_progress_is_measured_and_restart_later_waits_until_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join(EXE);
+        fs::write(&exe, b"original").unwrap();
+        let (sender, receiver) = mpsc::channel();
+        let progress = Arc::new(DownloadProgress::default());
+        let mut updater = test_updater(State::Downloading {
+            receiver,
+            progress: progress.clone(),
+            version: "9.0.0".into(),
+            total: 100,
+        });
+        updater.installation = Ok(Installation {
+            identity: file_id(&crate::safety::plain_read(&exe).unwrap()).unwrap(),
+            exe: exe.clone(),
+        });
+        progress.record(37).unwrap();
+        assert!(matches!(
+            updater.popup(),
+            Some(Popup::Downloading {
+                received: 37,
+                total: 100,
+                ..
+            })
+        ));
+        sender
+            .send(Ok(Update {
+                version: "9.0.0".into(),
+                bytes: b"verified update".to_vec(),
+            }))
+            .unwrap();
+        let ctx = eframe::egui::Context::default();
+        assert!(!updater.poll(&ctx, true));
+        assert!(matches!(updater.popup(), Some(Popup::Ready { .. })));
+        assert!(!updater.pending_on_exit());
+        assert_eq!(fs::read(&exe).unwrap(), b"original");
+        updater.dismiss();
+        assert!(updater.pending_on_exit());
+        assert!(!updater.poll(&ctx, true));
+        assert_eq!(fs::read(&exe).unwrap(), b"original");
+        updater.start(&ctx, false);
+        assert!(matches!(updater.popup(), Some(Popup::Ready { .. })));
+        updater.dismiss();
+        updater.install_on_exit().unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), b"verified update");
+    }
+
+    #[test]
+    fn cancel_download_signals_the_worker() {
+        let (_sender, receiver) = mpsc::channel();
+        let progress = Arc::new(DownloadProgress::default());
+        let mut updater = test_updater(State::Downloading {
+            receiver,
+            progress: progress.clone(),
+            version: "9.0.0".into(),
+            total: 100,
+        });
+        updater.dismiss();
+        assert!(progress.record(10).is_err());
+        assert!(updater.popup().is_none());
+        assert!(!updater.pending_on_exit());
+    }
+
+    #[test]
+    fn restart_now_waits_for_idle_and_reports_install_failure() {
+        let mut updater = test_updater(State::Ready {
+            update: Update {
+                version: "9.0.0".into(),
+                bytes: vec![1, 2],
+            },
+            choice: RestartChoice::Ask,
+        });
+        let ctx = eframe::egui::Context::default();
+        updater.restart_now(true);
+        assert!(!updater.poll(&ctx, false));
+        assert!(matches!(updater.popup(), Some(Popup::Waiting { .. })));
+        assert!(!updater.poll(&ctx, true));
+        assert!(matches!(updater.popup(), Some(Popup::Failed(_))));
+    }
     #[test]
     fn validates_release_input() {
         assert!(version("1.10.0") > version("1.9.0"));
@@ -611,6 +1038,7 @@ mod tests {
     #[test]
     #[ignore = "Downloads and verifies the public release without replacing any executable"]
     fn live_release_download() {
-        assert!(check("0.0.0").unwrap().is_some());
+        let offer = check("0.0.0").unwrap().unwrap();
+        assert!(download(offer, &DownloadProgress::default()).is_ok());
     }
 }

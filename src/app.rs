@@ -105,7 +105,7 @@ impl App {
         ui::theme(ctx, app.settings.theme);
         app.start(ctx, vec![], app.settings.auto_scan);
         if app.settings.auto_update {
-            app.check_updates(ctx);
+            app.check_updates(ctx, true);
         }
         app
     }
@@ -128,12 +128,21 @@ impl App {
             shortcuts,
         ));
     }
-    pub fn check_updates(&mut self, ctx: &egui::Context) {
+    pub fn check_updates(&mut self, ctx: &egui::Context, automatic: bool) {
         #[cfg(test)]
         if self.catalog.is_fixture() {
             return;
         }
-        self.updater.start(ctx);
+        self.updater.start(ctx, automatic);
+    }
+    pub fn update_dialog_resolved(&self) -> bool {
+        match &self.dialog {
+            None => true,
+            Some(Dialog::Settings(settings, portable, _)) => {
+                settings == &self.settings && *portable == self.portable
+            }
+            _ => false,
+        }
     }
     pub fn busy(&self) -> bool {
         self.worker.is_some()
@@ -363,15 +372,9 @@ impl eframe::App for App {
     }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
-        let no_unsaved_dialog = match &self.dialog {
-            None => true,
-            Some(Dialog::Settings(settings, portable, _)) => {
-                settings == &self.settings && *portable == self.portable
-            }
-            _ => false,
-        };
-        let can_restart =
-            !self.busy() && no_unsaved_dialog && !ctx.input(|i| i.viewport().close_requested());
+        let can_restart = !self.busy()
+            && self.update_dialog_resolved()
+            && !ctx.input(|i| i.viewport().close_requested());
         if self.updater.poll(ctx, can_restart) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
@@ -382,6 +385,30 @@ impl eframe::App for App {
             p.cancel();
         }
         ui::draw(self, ctx);
+    }
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        if self.updater.pending_on_exit() {
+            // Finish cancelling and joining any active cache operation before
+            // replacing the executable for the next normal launch.
+            drop(self.worker.take());
+            if let Err(error) = self.updater.install_on_exit() {
+                let message: Vec<u16> = format!("Could not install the downloaded update. {error}")
+                    .encode_utf16()
+                    .chain(Some(0))
+                    .collect();
+                unsafe {
+                    use windows_sys::Win32::UI::WindowsAndMessaging::{
+                        MB_ICONWARNING, MB_OK, MessageBoxW,
+                    };
+                    MessageBoxW(
+                        std::ptr::null_mut(),
+                        message.as_ptr(),
+                        windows_sys::core::w!("Shader Cache Cleaner"),
+                        MB_OK | MB_ICONWARNING,
+                    );
+                }
+            }
+        }
     }
 }
 impl Drop for Worker {
