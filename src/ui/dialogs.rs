@@ -2,6 +2,14 @@ use super::*;
 use crate::config::Settings;
 use crate::shortcuts::{self, Location};
 
+fn display_name(ui: &mut Ui, name: &mut String) {
+    ui.add(
+        TextEdit::singleline(name)
+            .desired_width(f32::INFINITY)
+            .char_limit(80),
+    );
+}
+
 fn shortcut_checkbox(
     ui: &mut Ui,
     label: &str,
@@ -112,7 +120,7 @@ pub(super) fn show(app: &mut App, ctx: &Context, c: Colors) {
             Dialog::Edit{index,name,path,error}=>{
                 heading(ui,if index.is_some(){"Edit custom cache"}else{"Add custom cache"});
                 ui.label("Display name");
-                ui.add(TextEdit::singleline(name).desired_width(f32::INFINITY).char_limit(80).hint_text("VIctory or XCL"));
+                display_name(ui,name);
                 ui.label("Shader cache folder");
                 ui.horizontal(|ui|{
                     ui.add(TextEdit::singleline(path).desired_width(365.).hint_text(r"C:\Games\Example\ShaderCache"));
@@ -122,7 +130,7 @@ pub(super) fn show(app: &mut App, ctx: &Context, c: Colors) {
                         if name.trim().is_empty(){*name=folder.file_name().unwrap_or_default().to_string_lossy().into_owned();}
                     }
                 });
-                ui.label(RichText::new("Custom folders are scan only in v1.1.0. Choose a dedicated shader cache subfolder. Removing the entry keeps all files.").color(c.muted));
+                ui.label(RichText::new("Custom folders are scan only in v1.2.0. Choose a dedicated shader cache subfolder. Removing the entry keeps all files.").color(c.muted));
                 if let Some(i)=*index && i<app.settings.custom.len() && ui.link("Remove entry").on_hover_text("Remove this entry from the list and keep all files").clicked(){
                     let old=app.settings.custom.remove(i);
                     app.selected.remove(&old.path);
@@ -272,4 +280,46 @@ fn preview(ui: &mut Ui, rows: &[crate::scanner::Row], c: Colors) {
                     }
                 });
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rendered_name(name: &mut String) -> String {
+        fn collect_text(shape: &epaint::Shape, result: &mut String) {
+            match shape {
+                epaint::Shape::Text(text) => result.push_str(&text.galley.job.text),
+                epaint::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect_text(shape, result);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let ctx = Context::default();
+        let output = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(500., 100.))),
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().show(ctx, |ui| display_name(ui, name));
+            },
+        );
+        let mut result = String::new();
+        for shape in &output.shapes {
+            collect_text(&shape.shape, &mut result);
+        }
+        result
+    }
+
+    #[test]
+    fn custom_cache_display_name_has_no_placeholder() {
+        let mut name = String::new();
+        assert!(rendered_name(&mut name).is_empty());
+        name.push_str("My custom cache");
+        assert_eq!(rendered_name(&mut name), name);
+    }
 }

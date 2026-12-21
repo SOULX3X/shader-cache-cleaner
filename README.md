@@ -1,6 +1,6 @@
 # Shader Cache Cleaner
 
-**v1.1.0 · Windows 10 and 11 · x86-64 · Portable · MIT License**
+**v1.2.0 · Windows 10 and 11 · x86-64 · Portable · MIT License**
 
 A portable Rust and egui utility for inspecting and clearing local GPU shader caches. The executable runs as the current user, contacts GitHub for update checks, collects no telemetry and installs no service. Its OpenGL renderer requires a working graphics driver.
 
@@ -11,7 +11,7 @@ A portable Rust and egui utility for inspecting and clearing local GPU shader ca
 
 Download the EXE or portable ZIP from [GitHub Releases](https://github.com/SOULX3X/shader-cache-cleaner/releases/latest). Extract the ZIP if applicable and launch the executable. A standard Windows user account is sufficient.
 
-Upgrading from v1.0.0? Close the application and replace its EXE with v1.1.0 manually. Starting with v1.1.0, the application can automatically download and install subsequent releases.
+Upgrading from v1.0.0? Close the application and replace its EXE with the latest version manually. Starting with v1.1.0, the application can automatically download and install subsequent releases.
 
 > **Unsigned Windows executable:** Shader Cache Cleaner is distributed without an Authenticode signature. Microsoft Defender Antivirus may incorrectly flag the executable (false positive), and Defender SmartScreen or Smart App Control may warn or block it because of its publisher or reputation. A detection is not automatically a false positive. Download only from the official release, compare the published SHA-256 checksum, and submit suspected false positives to [Microsoft for analysis](https://www.microsoft.com/en-us/wdsi/filesubmission).
 
@@ -39,7 +39,7 @@ This project was developed with assistance from generative AI tools for planning
 
 ## Custom caches
 
-Choose **Add Custom Cache**, enter a label such as VIctory or XCL and use **Browse** to select a dedicated shader cache subfolder. The pencil opens the editor. **Remove entry** only changes the list. Custom entries are always scan only in this version.
+Choose **Add Custom Cache**, enter a display name and use **Browse** to select a dedicated shader cache subfolder. The pencil opens the editor. **Remove entry** only changes the list. Custom entries are always scan only in this version.
 
 Use a fixed local drive and a sufficiently deep folder ending in Cache or Caches, or named Shader, Shaders, Pipelines or ShaderData. Generic Cache folders have a stricter depth check. System, profile, save, Steam installation and other sensitive locations are restricted. The app recognizes common shader formats and hash names. Unknown files and protected subtrees are retained and logged. Custom binary files need a hash-like name or a shader, pipeline or cache marker. A filename cannot establish ownership or purpose. Only register folders you know contain disposable cache data.
 
@@ -102,7 +102,7 @@ For the isolated interactive test run `cargo test --locked desktop_fixture::desk
 
 ## Versioning and automated releases
 
-Cargo.toml is the canonical application version. Update its version, Cargo.lock, app.manifest and RELEASE_NOTES.md together for the next semantic version (for example 1.1.1). Run cargo check to refresh Cargo.lock, then run build.bat and commit the changes.
+Cargo.toml is the canonical application version. Update its version, Cargo.lock, app.manifest and RELEASE_NOTES.md together for the next semantic version (for example 1.2.1). Run cargo check to refresh Cargo.lock, then run build.bat and commit the changes.
 
 GitHub Actions runs formatting, linting, tests and builds only when `Cargo.toml` or `app.manifest` changes (or when manually dispatched). A push to the default branch publishes a release only when the Cargo version has no matching release tag. Unpublished versions can be retried by pushing a fix. The release job creates the matching version tag at the tested commit, uploads the executable, ZIP and SHA-256 checksums, and preserves existing releases. Ordinary changes at the same version never create or replace a published release. Tags and workflow-dispatch builds alone do not publish releases.
 
