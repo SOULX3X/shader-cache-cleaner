@@ -2,7 +2,7 @@
 
 **Windows 10 and 11 · x86-64 · Portable · MIT License**
 
-A portable Rust and egui utility for inspecting and clearing local GPU shader caches. The executable runs as the current user, makes no network requests, collects no telemetry and installs no service. Its OpenGL renderer requires a working graphics driver.
+A portable Rust and egui utility for inspecting and clearing local GPU shader caches. The executable runs as the current user, contacts GitHub for update checks, collects no telemetry and installs no service. Its OpenGL renderer requires a working graphics driver.
 
 [![Windows CI](https://github.com/SOULX3X/shader-cache-cleaner/actions/workflows/windows.yml/badge.svg)](https://github.com/SOULX3X/shader-cache-cleaner/actions/workflows/windows.yml)
 [![Latest release](https://img.shields.io/github/v/release/SOULX3X/shader-cache-cleaner)](https://github.com/SOULX3X/shader-cache-cleaner/releases/latest)
@@ -23,6 +23,7 @@ This project was developed with assistance from generative AI tools for planning
 - GPU and driver information, allocated disk size and actual recovery totals.
 - Background scanning, cancellation, error logs and local portable settings.
 - Windows-native caption controls and system-aware light and dark themes.
+- Optional Desktop and Start Menu shortcuts and automatic GitHub updates.
 
 ## Use
 
@@ -75,6 +76,10 @@ The original dashboard order is retained. The custom title bar uses a native Win
 Preferences default to `%LOCALAPPDATA%\ShaderCacheCleaner\settings.json`. Enabling portable mode writes `ShaderCacheCleaner.portable.json` beside the executable. That file takes precedence at launch. For portable use from the first launch, place a JSON file containing `{}` with that name beside the executable. The directory must be writable to save changes. Paths are absolute and may need editing on a new PC.
 
 System, Light and Dark modes are available. Selection persistence and startup scanning can be disabled independently. The confirmation setting adds a second check while retaining the mandatory path review. Reset restores default preferences and keeps custom entries.
+
+Use **Create desktop shortcut** and **Create Start Menu shortcut** to create or remove shortcuts for the current executable. These changes apply immediately.
+
+**Check for updates on launch** is enabled by default and can be disabled in Settings. **Check for updates** also starts a manual check. The updater downloads newer stable releases from the official repository, verifies their published SHA-256 checksum, and replaces the executable at its current location once the application is idle and any unsaved Settings changes are resolved. The application restarts automatically and retains the previous executable alongside it as a recovery backup. The executable directory must be writable for automatic updates.
 
 ## Build and test
 

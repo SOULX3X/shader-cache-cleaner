@@ -10,9 +10,11 @@ mod gpu;
 mod logging;
 mod safety;
 mod scanner;
+mod shortcuts;
 #[cfg(test)]
 mod tests;
 mod ui;
+mod updater;
 mod window;
 
 use eframe::egui;

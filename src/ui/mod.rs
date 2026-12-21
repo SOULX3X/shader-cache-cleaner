@@ -24,7 +24,7 @@ fn header(app: &mut App, ui: &mut Ui, c: Colors) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_enabled_ui(!app.busy(), |ui| {
                 if secondary(ui, "Settings", "\u{e713}").clicked() {
-                    app.dialog = Some(Dialog::Settings(app.settings.clone(), app.portable));
+                    app.open_settings();
                 }
                 if secondary(ui, "Scan", "\u{e72c}").clicked() {
                     app.start(ui.ctx(), vec![], true);

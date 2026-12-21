@@ -1,5 +1,37 @@
 use super::*;
 use crate::config::Settings;
+use crate::shortcuts::{self, Location};
+
+fn shortcut_checkbox(
+    ui: &mut Ui,
+    label: &str,
+    location: Location,
+    state: &mut Result<bool, String>,
+    error: &mut Option<String>,
+) {
+    match state {
+        Ok(value) => {
+            let mut desired = *value;
+            if ui.checkbox(&mut desired, label).changed() {
+                match shortcuts::set(location, desired) {
+                    Ok(actual) => {
+                        *value = actual;
+                        *error = None;
+                    }
+                    Err(e) => {
+                        // Refresh the state on the next Settings open; retain the
+                        // actual value for a retry during this session.
+                        *error = Some(e);
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            ui.add_enabled(false, Checkbox::new(&mut false, label))
+                .on_hover_text(e.as_str());
+        }
+    }
+}
 
 fn right(ui: &mut Ui, actions: impl FnOnce(&mut Ui)) {
     ui.add_space(10.);
@@ -33,8 +65,9 @@ pub(super) fn show(app: &mut App, ctx: &Context, c: Colors) {
         ui.set_width(if matches!(dialog,Dialog::Confirm{..}){610.}else{475.});
         ui.spacing_mut().item_spacing.y=8.;
         match &mut dialog {
-            Dialog::Settings(s,portable)=>{
+            Dialog::Settings(s,portable,shortcuts)=>{
                 heading(ui,"Settings");
+                ScrollArea::vertical().max_height((ctx.content_rect().height()-170.).max(220.)).show(ui,|ui|{
                 ui.horizontal(|ui|{
                     ui.label("Theme");
                     for (option,name) in [(Setting::System,"System"),(Setting::Light,"Light"),(Setting::Dark,"Dark")]{
@@ -49,11 +82,23 @@ pub(super) fn show(app: &mut App, ctx: &Context, c: Colors) {
                 ui.checkbox(portable,"Portable configuration");
                 ui.label(RichText::new(if *portable{"Save preferences beside the executable."}else{"Save preferences in Local AppData."}).color(c.muted).size(13.));
                 ui.separator();
+                ui.label(RichText::new("Shortcuts (apply immediately)").font(bold(14.)));
+                shortcut_checkbox(ui,"Create desktop shortcut",Location::Desktop,&mut shortcuts.desktop,&mut shortcuts.error);
+                shortcut_checkbox(ui,"Create Start Menu shortcut",Location::StartMenu,&mut shortcuts.start_menu,&mut shortcuts.error);
+                if let Some(error)=&shortcuts.error {ui.colored_label(c.warn,error);}
+                ui.separator();
+                ui.checkbox(&mut s.auto_update,"Check for updates on launch");
+                ui.add_enabled_ui(!app.updater.busy(), |ui| {
+                    if secondary(ui,"Check for updates","\u{e72c}").clicked(){app.check_updates(ctx);}
+                });
+                ui.label(RichText::new(&app.updater.status).color(c.muted).size(13.));
+                ui.separator();
                 if ui.link("Reset settings").on_hover_text("Restore defaults and keep custom cache entries").clicked(){
                     *s=Settings{custom:s.custom.clone(),..Default::default()};
                     *portable=false;
                     theme(ctx,s.theme);
                 }
+                });
                 right(ui,|ui|{
                     if primary(ui,"Save",true).clicked(){
                         let old=app.settings.clone();

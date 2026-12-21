@@ -71,7 +71,7 @@ impl Format {
 
 // Shell-known folders anchor the deletion policy independently of process
 // environment variables, registry Steam paths and user-editable settings.
-fn known(id: &GUID) -> Option<PathBuf> {
+pub(crate) fn known(id: &GUID) -> Option<PathBuf> {
     let mut ptr = null_mut();
     // SAFETY: the shell returns a CoTaskMem-allocated NUL-terminated wide string
     // on success. Copy it before freeing the allocation on either return path.

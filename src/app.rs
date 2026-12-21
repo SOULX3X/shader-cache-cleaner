@@ -5,7 +5,9 @@ use crate::{
     logging::{self, Report},
     safety,
     scanner::{self, Progress, Row, Scan},
+    shortcuts::Shortcuts,
     ui,
+    updater::Updater,
 };
 use eframe::egui;
 use std::{
@@ -20,7 +22,7 @@ use std::{
 };
 
 pub enum Dialog {
-    Settings(Settings, bool),
+    Settings(Settings, bool, Shortcuts),
     Edit {
         index: Option<usize>,
         name: String,
@@ -63,6 +65,7 @@ pub struct App {
     worker: Option<Worker>,
     catalog: cache::Catalog,
     pub chrome: crate::window::Chrome,
+    pub updater: Updater,
 }
 
 impl App {
@@ -97,10 +100,40 @@ impl App {
             chrome: crate::window::Chrome::install(cc),
             dialog: None,
             report: None,
+            updater: Updater::default(),
         };
         ui::theme(ctx, app.settings.theme);
         app.start(ctx, vec![], app.settings.auto_scan);
+        if app.settings.auto_update {
+            app.check_updates(ctx);
+        }
         app
+    }
+    pub fn open_settings(&mut self) {
+        #[cfg(test)]
+        let shortcuts = if self.catalog.is_fixture() {
+            Shortcuts {
+                desktop: Err("Unavailable in the isolated fixture.".into()),
+                start_menu: Err("Unavailable in the isolated fixture.".into()),
+                error: None,
+            }
+        } else {
+            Shortcuts::inspect()
+        };
+        #[cfg(not(test))]
+        let shortcuts = Shortcuts::inspect();
+        self.dialog = Some(Dialog::Settings(
+            self.settings.clone(),
+            self.portable,
+            shortcuts,
+        ));
+    }
+    pub fn check_updates(&mut self, ctx: &egui::Context) {
+        #[cfg(test)]
+        if self.catalog.is_fixture() {
+            return;
+        }
+        self.updater.start(ctx);
     }
     pub fn busy(&self) -> bool {
         self.worker.is_some()
@@ -330,6 +363,19 @@ impl eframe::App for App {
     }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
+        let no_unsaved_dialog = match &self.dialog {
+            None => true,
+            Some(Dialog::Settings(settings, portable, _)) => {
+                settings == &self.settings && *portable == self.portable
+            }
+            _ => false,
+        };
+        let can_restart =
+            !self.busy() && no_unsaved_dialog && !ctx.input(|i| i.viewport().close_requested());
+        if self.updater.poll(ctx, can_restart) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         if ctx.input(|i| i.viewport().close_requested())
             && let Some(p) = self.progress()
         {
