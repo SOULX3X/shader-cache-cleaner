@@ -74,7 +74,10 @@ pub(super) fn show(app: &mut App, ctx: &Context, c: Colors) {
         ui.spacing_mut().item_spacing.y=8.;
         match &mut dialog {
             Dialog::Settings(s,portable,shortcuts)=>{
-                heading(ui,"Settings");
+                ui.horizontal(|ui|{
+                    heading(ui,"Settings");
+                    ui.with_layout(Layout::right_to_left(Align::Center),|ui|{github::link(ui,c);});
+                });
                 ScrollArea::vertical().max_height((ctx.content_rect().height()-170.).max(220.)).show(ui,|ui|{
                 ui.horizontal(|ui|{
                     ui.label("Theme");
@@ -130,7 +133,7 @@ pub(super) fn show(app: &mut App, ctx: &Context, c: Colors) {
                         if name.trim().is_empty(){*name=folder.file_name().unwrap_or_default().to_string_lossy().into_owned();}
                     }
                 });
-                ui.label(RichText::new("Custom folders are scan only in v1.3.0. Choose a dedicated shader cache subfolder. Removing the entry keeps all files.").color(c.muted));
+                ui.label(RichText::new("Custom folders are scan only in v1.4.0. Choose a dedicated shader cache subfolder. Removing the entry keeps all files.").color(c.muted));
                 if let Some(i)=*index && i<app.settings.custom.len() && ui.link("Remove entry").on_hover_text("Remove this entry from the list and keep all files").clicked(){
                     let old=app.settings.custom.remove(i);
                     app.selected.remove(&old.path);

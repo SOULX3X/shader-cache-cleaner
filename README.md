@@ -1,6 +1,6 @@
 # Shader Cache Cleaner
 
-**v1.3.0 · Windows 10 and 11 · x86-64 · Portable · MIT License**
+**v1.4.0 · Windows 10 and 11 · x86-64 · Portable · MIT License**
 
 A portable Rust and egui utility for inspecting and clearing local GPU shader caches. The executable runs as the current user, contacts GitHub for update checks, collects no telemetry and installs no service. Its OpenGL renderer requires a working graphics driver.
 
@@ -81,6 +81,8 @@ System, Light and Dark modes are available. Selection persistence and startup sc
 
 Use **Create desktop shortcut** and **Create Start Menu shortcut** to create or remove shortcuts for the current executable. These changes apply immediately.
 
+Click the **GitHub** icon in the Settings header to open the [official repository](https://github.com/SOULX3X/shader-cache-cleaner) in your browser.
+
 **Check for updates on launch** is enabled by default and can be disabled in Settings. A compact corner notification shows that the application is checking GitHub while you continue working, and automatically closes if the application is up to date. **Check for updates** also starts a manual check. If a newer stable release is available, confirm the update to download it with a progress bar and verify its published SHA-256 checksum. Choose **Restart now** to apply the update once the application is idle and unsaved Settings changes are resolved, or **Restart later** to apply it when the application closes. A deferred download remains available through **Restart to update** in Settings. The updater replaces the executable at its current location and retains the previous executable alongside it as a recovery backup. The executable directory must be writable for updates.
 
 ## Build and test
@@ -102,11 +104,13 @@ For the isolated interactive test run `cargo test --locked desktop_fixture::desk
 
 ## Versioning and automated releases
 
-Cargo.toml is the canonical application version. Update its version, Cargo.lock, app.manifest and RELEASE_NOTES.md together for the next semantic version (for example 1.3.1). Run cargo check to refresh Cargo.lock, then run build.bat and commit the changes.
+Cargo.toml is the canonical application version. Update its version, Cargo.lock, app.manifest and RELEASE_NOTES.md together for the next semantic version (for example 1.4.1). Run cargo check to refresh Cargo.lock, then run build.bat and commit the changes.
 
 GitHub Actions runs formatting, linting, tests and builds only when `Cargo.toml` or `app.manifest` changes (or when manually dispatched). A push to the default branch publishes a release only when the Cargo version has no matching release tag. Unpublished versions can be retried by pushing a fix. The release job creates the matching version tag at the tested commit, uploads the executable, ZIP and SHA-256 checksums, and preserves existing releases. Ordinary changes at the same version never create or replace a published release. Tags and workflow-dispatch builds alone do not publish releases.
 
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+The GitHub mark is from [Octicons](https://github.com/primer/octicons), licensed under MIT.
 

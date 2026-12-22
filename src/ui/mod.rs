@@ -1,4 +1,5 @@
 mod dialogs;
+mod github;
 mod table;
 mod update_dialog;
 use crate::{
