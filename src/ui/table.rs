@@ -1,7 +1,96 @@
 use super::*;
-use crate::cache::Kind;
+use crate::{cache::Kind, scanner::Row};
+use std::cmp::Reverse;
 
 const HEIGHT: f32 = 57.;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum SortOrder {
+    #[default]
+    SizeLargest,
+    SizeSmallest,
+    NameAscending,
+    NameDescending,
+    FilesMost,
+    FilesFewest,
+    Provider,
+    Discovery,
+}
+
+impl SortOrder {
+    const OPTIONS: [(Self, &'static str); 8] = [
+        (Self::SizeLargest, "Size: largest first"),
+        (Self::SizeSmallest, "Size: smallest first"),
+        (Self::NameAscending, "Name: A–Z"),
+        (Self::NameDescending, "Name: Z–A"),
+        (Self::FilesMost, "Files: most first"),
+        (Self::FilesFewest, "Files: fewest first"),
+        (Self::Provider, "Provider: A–Z"),
+        (Self::Discovery, "Discovery order"),
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::SizeLargest => "Size ↓",
+            Self::SizeSmallest => "Size ↑",
+            Self::NameAscending => "Name A–Z",
+            Self::NameDescending => "Name Z–A",
+            Self::FilesMost => "Files ↓",
+            Self::FilesFewest => "Files ↑",
+            Self::Provider => "Provider",
+            Self::Discovery => "Discovery",
+        }
+    }
+}
+
+fn measured(row: &Row) -> bool {
+    row.id.is_some() && row.status != "Not scanned"
+}
+
+fn ordered_rows(rows: &[Row], order: SortOrder) -> Vec<usize> {
+    // Sort only the visible index mapping. Row identities, scan snapshots and
+    // cleanup order remain tied to the original inventory.
+    let mut indices: Vec<_> = (0..rows.len()).collect();
+    let metric = |i: usize, value: fn(&Row) -> u64| {
+        let row = &rows[i];
+        let known = measured(row);
+        (!known, if known { value(row) } else { 0 })
+    };
+    match order {
+        SortOrder::SizeLargest => indices.sort_by_key(|&i| {
+            let (unknown, size) = metric(i, |r| r.bytes);
+            (unknown, Reverse(size))
+        }),
+        SortOrder::SizeSmallest => indices.sort_by_key(|&i| metric(i, |r| r.bytes)),
+        SortOrder::NameAscending => {
+            indices.sort_by_cached_key(|&i| rows[i].spec.name.to_lowercase())
+        }
+        SortOrder::NameDescending => {
+            indices.sort_by_cached_key(|&i| Reverse(rows[i].spec.name.to_lowercase()))
+        }
+        SortOrder::FilesMost => indices.sort_by_key(|&i| {
+            let (unknown, files) = metric(i, |r| r.files);
+            (unknown, Reverse(files))
+        }),
+        SortOrder::FilesFewest => indices.sort_by_key(|&i| metric(i, |r| r.files)),
+        SortOrder::Provider => indices.sort_by_key(|&i| rows[i].spec.provider()),
+        SortOrder::Discovery => {}
+    }
+    indices
+}
+
+fn sort_menu(ui: &mut Ui, order: &mut SortOrder) -> Response {
+    ComboBox::from_id_salt("cache-sort")
+        .selected_text(format!("Sort: {}", order.label()))
+        .width(118.)
+        .show_ui(ui, |ui| {
+            for (option, label) in SortOrder::OPTIONS {
+                ui.selectable_value(order, option, label);
+            }
+        })
+        .response
+        .on_hover_text("Change the cache display order")
+}
 
 struct Columns {
     name: f32,
@@ -188,7 +277,7 @@ fn row(app: &mut App, ui: &mut Ui, c: Colors, i: usize, rect: Rect) -> bool {
         FontId::proportional(14.),
         c.text,
     );
-    let data = row.id.is_some() && row.status != "Not scanned";
+    let data = measured(row);
     let files = if data {
         number(row.files)
     } else {
@@ -279,6 +368,11 @@ fn row(app: &mut App, ui: &mut Ui, c: Colors, i: usize, rect: Rect) -> bool {
 
 pub(super) fn show(app: &mut App, ui: &mut Ui, c: Colors) {
     let mut changed = false;
+    let sort_id = Id::new("cache-sort-order");
+    let previous_order = ui
+        .data(|data| data.get_temp::<SortOrder>(sort_id))
+        .unwrap_or_default();
+    let mut order = previous_order;
     let height = (ui.available_height() - 66.).max(140.);
     card(c).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -310,6 +404,7 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, c: Colors) {
                 if secondary(ui, "Add Custom Cache", "\u{e710}").clicked() {
                     app.edit(None);
                 }
+                sort_menu(ui, &mut order);
             });
         });
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 35.), Sense::hover());
@@ -355,23 +450,145 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, c: Colors) {
                 },
             );
         } else {
-            ScrollArea::vertical()
+            let indices = ordered_rows(&app.scan.rows, order);
+            let mut scroll = ScrollArea::vertical()
                 .max_height(free)
-                .auto_shrink([false, false])
-                .show_rows(ui, row_height, app.scan.rows.len(), |ui, range| {
-                    for i in range {
-                        let (rect, _) = ui.allocate_exact_size(
-                            vec2(ui.available_width(), row_height),
-                            Sense::hover(),
-                        );
-                        ui.push_id(i, |ui| {
-                            changed |= row(app, ui, c, i, rect);
-                        });
-                    }
-                });
+                .auto_shrink([false, false]);
+            if order != previous_order {
+                scroll = scroll.vertical_scroll_offset(0.);
+            }
+            scroll.show_rows(ui, row_height, indices.len(), |ui, range| {
+                for visible in range {
+                    let i = indices[visible];
+                    let (rect, _) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), row_height),
+                        Sense::hover(),
+                    );
+                    ui.push_id(i, |ui| {
+                        changed |= row(app, ui, c, i, rect);
+                    });
+                }
+            });
         }
     });
+    ui.data_mut(|data| data.insert_temp(sort_id, order));
     if changed && app.settings.remember {
         app.persist(app.portable);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cache::Spec;
+
+    #[test]
+    fn sorting_keeps_inventory_indices_and_unknown_sizes_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = crate::safety::pin(dir.path()).unwrap().id;
+        let row = |name: &str, kind: Kind, bytes, files, status, known| {
+            let mut row = Row::new(Spec {
+                name: name.into(),
+                path: dir.path().join(name),
+                kind,
+            });
+            row.bytes = bytes;
+            row.files = files;
+            row.status = status;
+            row.id = if known { Some(id) } else { None };
+            row
+        };
+        let rows = vec![
+            row("zulu", Kind::Steam, 100, 2, "Scan only", true),
+            row("alpha", Kind::Driver("AMD"), 500, 1, "Scan only", true),
+            row("Beta", Kind::Custom(0), 500, 5, "Scan only", true),
+            row("Unmeasured", Kind::Steam, 0, 0, "Not scanned", true),
+            row("Empty", Kind::Driver("Intel"), 0, 0, "Empty", true),
+            row("Missing", Kind::Custom(1), 0, 0, "Missing", false),
+        ];
+        assert_eq!(
+            ordered_rows(&rows, SortOrder::default()),
+            [1, 2, 0, 4, 3, 5]
+        );
+        assert_eq!(
+            ordered_rows(&rows, SortOrder::SizeSmallest),
+            [4, 0, 1, 2, 3, 5]
+        );
+        assert_eq!(
+            ordered_rows(&rows, SortOrder::FilesMost),
+            [2, 0, 1, 4, 3, 5]
+        );
+        assert_eq!(
+            ordered_rows(&rows, SortOrder::FilesFewest),
+            [4, 1, 0, 2, 3, 5]
+        );
+        assert_eq!(
+            ordered_rows(&rows, SortOrder::NameAscending),
+            [1, 2, 4, 5, 3, 0]
+        );
+        assert_eq!(
+            ordered_rows(&rows, SortOrder::NameDescending),
+            [0, 3, 5, 4, 2, 1]
+        );
+        assert_eq!(ordered_rows(&rows, SortOrder::Provider), [1, 2, 5, 4, 0, 3]);
+        assert_eq!(
+            ordered_rows(&rows, SortOrder::Discovery),
+            [0, 1, 2, 3, 4, 5]
+        );
+        assert_eq!(rows[0].spec.name, "zulu");
+        assert_eq!(rows[2].spec.path, dir.path().join("Beta"));
+    }
+
+    #[test]
+    fn sort_button_selects_smallest_first() {
+        let ctx = Context::default();
+        setup(&ctx);
+        let order = std::cell::Cell::new(SortOrder::default());
+        let button = std::cell::Cell::new(Rect::NOTHING);
+        let run = |events| {
+            ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(500., 400.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default().show(ctx, |ui| {
+                        let mut selected = order.get();
+                        button.set(sort_menu(ui, &mut selected).rect);
+                        order.set(selected);
+                    });
+                },
+            )
+        };
+        let click = |point: Pos2, pressed| Event::PointerButton {
+            pos: point,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let _ = run(vec![]);
+        let _ = run(vec![]);
+        let point = button.get().center();
+        let _ = run(vec![Event::PointerMoved(point), click(point, true)]);
+        let _ = run(vec![click(point, false)]);
+        let output = run(vec![]);
+        fn option_position(shape: &epaint::Shape) -> Option<Pos2> {
+            match shape {
+                epaint::Shape::Text(text) if text.galley.job.text == "Size: smallest first" => {
+                    Some(text.pos + text.galley.size() / 2.)
+                }
+                epaint::Shape::Vec(shapes) => shapes.iter().find_map(option_position),
+                _ => None,
+            }
+        }
+        let point = output
+            .shapes
+            .iter()
+            .find_map(|shape| option_position(&shape.shape))
+            .expect("sort dropdown displays size options");
+        let _ = run(vec![Event::PointerMoved(point), click(point, true)]);
+        let _ = run(vec![click(point, false)]);
+        assert!(order.get() == SortOrder::SizeSmallest);
     }
 }

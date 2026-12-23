@@ -1,6 +1,6 @@
 # Shader Cache Cleaner
 
-**v1.4.0 · Windows 10 and 11 · x86-64 · Portable · MIT License**
+**v1.5.0 · Windows 10 and 11 · x86-64 · Portable · MIT License**
 
 A portable Rust and egui utility for inspecting and clearing local GPU shader caches. The executable runs as the current user, contacts GitHub for update checks, collects no telemetry and installs no service. Its OpenGL renderer requires a working graphics driver.
 
@@ -23,6 +23,7 @@ This project was developed with assistance from generative AI tools for planning
 - Direct3D and NVIDIA cache cleanup with an explicit file preview.
 - Scan-only AMD, Intel, Steam and custom cache discovery.
 - GPU and driver information, allocated disk size and actual recovery totals.
+- Cache table defaults to largest-first size sorting, with a Sort menu for size, name, file count, provider or discovery order.
 - Background scanning, cancellation, error logs and local portable settings.
 - Windows-native caption controls and system-aware light and dark themes.
 - Optional Desktop and Start Menu shortcuts, GitHub update confirmation, download progress and restart choices in a non-blocking corner notification.
@@ -30,7 +31,7 @@ This project was developed with assistance from generative AI tools for planning
 ## Use
 
 1. Run `shader-cache-cleaner.exe`. Use **Scan** to refresh the inventory. With automatic scanning off, startup lists available folders without measuring them.
-2. Check each row's provider, size and path. Hover over a shortened path for its full location. Click the folder icon to open it. Click the GPU line to see all present display adapters and driver versions reported by Windows SetupAPI.
+2. Check each row's provider, size and path. Caches are sorted by allocated size, largest first, by default. Use **Sort** to change the display order. Unmeasured caches appear after measured caches when sorting by size or file count. Hover over a shortened path for its full location. Click the folder icon to open it. Click the GPU line to see all present display adapters and driver versions reported by Windows SetupAPI.
 3. Close games and applications using the selected caches. Select individual entries, use **Select All**, or choose **Clean** on one row. **Clean All** and **Select All** include verified Direct3D and NVIDIA rows only. All other folders are scan only, even if a previous version remembered their selection.
 4. Review the file list and folder paths in the confirmation dialog. Hover over long paths for the full location. **Clean now** permanently removes eligible files, bypassing the Recycle Bin. Recompiling shaders may cause temporary stutter. Clearing caches routinely can be counterproductive.
 5. **Cancel** stops further work between entries. Completed deletions remain in effect. Cleanup starts a separate inventory that can also be cancelled. **Results** reopens the last report. Expand the error log for details. Copied reports may contain private paths.
@@ -104,7 +105,7 @@ For the isolated interactive test run `cargo test --locked desktop_fixture::desk
 
 ## Versioning and automated releases
 
-Cargo.toml is the canonical application version. Update its version, Cargo.lock, app.manifest and RELEASE_NOTES.md together for the next semantic version (for example 1.4.1). Run cargo check to refresh Cargo.lock, then run build.bat and commit the changes.
+Cargo.toml is the canonical application version. Update its version, Cargo.lock, app.manifest and RELEASE_NOTES.md together for the next semantic version (for example 1.5.1). Run cargo check to refresh Cargo.lock, then run build.bat and commit the changes.
 
 GitHub Actions runs formatting, linting, tests and builds only when `Cargo.toml` or `app.manifest` changes (or when manually dispatched). A push to the default branch publishes a release only when the Cargo version has no matching release tag. Unpublished versions can be retried by pushing a fix. The release job creates the matching version tag at the tested commit, uploads the executable, ZIP and SHA-256 checksums, and preserves existing releases. Ordinary changes at the same version never create or replace a published release. Tags and workflow-dispatch builds alone do not publish releases.
 
