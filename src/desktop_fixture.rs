@@ -2,7 +2,7 @@
 //! into the Rust test executable. No environment variable enables it.
 use crate::{
     cache::Catalog,
-    config::{Custom, Settings, Theme},
+    config::{Custom, Preferences, Settings, Storage, Theme},
 };
 use std::{
     fs,
@@ -64,7 +64,6 @@ fn desktop_cleanup() {
     }
     let settings = Settings {
         theme: Theme::Dark,
-        remember: false,
         custom: vec![Custom {
             name: "XCL fixture".into(),
             path: custom,
@@ -74,7 +73,11 @@ fn desktop_cleanup() {
     eprintln!("ISOLATED FIXTURE {}", base.display());
     crate::run(
         cat,
-        (settings, false, None),
+        Preferences {
+            settings,
+            storage: Some(Storage::LocalAppData),
+            message: None,
+        },
         "Shader Cache Cleaner · Isolated QA",
     )
     .unwrap();

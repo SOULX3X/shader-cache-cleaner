@@ -26,11 +26,7 @@ fn main() -> eframe::Result {
         "Shader Cache Cleaner",
     )
 }
-fn run(
-    catalog: cache::Catalog,
-    preferences: (config::Settings, bool, Option<String>),
-    title: &str,
-) -> eframe::Result {
+fn run(catalog: cache::Catalog, preferences: config::Preferences, title: &str) -> eframe::Result {
     let icon = egui::IconData {
         rgba: include_bytes!(concat!(env!("OUT_DIR"), "/icon.rgba")).to_vec(),
         width: 64,

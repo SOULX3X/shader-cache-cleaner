@@ -1,6 +1,6 @@
 # Shader Cache Cleaner
 
-**v1.5.0 · Windows 10 and 11 · x86-64 · Portable · MIT License**
+**v1.6.0 · Windows 10 and 11 · x86-64 · Portable · MIT License**
 
 A portable Rust and egui utility for inspecting and clearing local GPU shader caches. The executable runs as the current user, contacts GitHub for update checks, collects no telemetry and installs no service. Its OpenGL renderer requires a working graphics driver.
 
@@ -23,16 +23,17 @@ This project was developed with assistance from generative AI tools for planning
 - Direct3D and NVIDIA cache cleanup with an explicit file preview.
 - Scan-only AMD, Intel, Steam and custom cache discovery.
 - GPU and driver information, allocated disk size and actual recovery totals.
-- Cache table defaults to largest-first size sorting, with a Sort menu for size, name, file count, provider or discovery order.
-- Background scanning, cancellation, error logs and local portable settings.
+- Cache table defaults to largest-first size sorting, with a Sort menu for size, name, file count, provider or discovery order. The last completed order carries over when you reopen the app.
+- Background scanning with per-row progress, cancellation, and error logs.
+- First-run choice between Local AppData and portable settings beside the EXE.
 - Windows-native caption controls and system-aware light and dark themes.
 - Optional Desktop and Start Menu shortcuts, GitHub update confirmation, download progress and restart choices in a non-blocking corner notification.
 
 ## Use
 
-1. Run `shader-cache-cleaner.exe`. Use **Scan** to refresh the inventory. With automatic scanning off, startup lists available folders without measuring them.
+1. Run `shader-cache-cleaner.exe`. Use **Scan** to refresh the inventory. While a scan runs, Settings and table browsing remain available. The active row shows a progress bar and the number of directory entries visited. The last completed row order and sort choice are saved with settings, so reopening the app keeps that order until fresh results are available. Cleanup waits until the scan finishes. With automatic scanning off, startup lists available folders without measuring them.
 2. Check each row's provider, size and path. Caches are sorted by allocated size, largest first, by default. Use **Sort** to change the display order. Unmeasured caches appear after measured caches when sorting by size or file count. Hover over a shortened path for its full location. Click the folder icon to open it. Click the GPU line to see all present display adapters and driver versions reported by Windows SetupAPI.
-3. Close games and applications using the selected caches. Select individual entries, use **Select All**, or choose **Clean** on one row. **Clean All** and **Select All** include verified Direct3D and NVIDIA rows only. All other folders are scan only, even if a previous version remembered their selection.
+3. Close games and applications using the selected caches. Every launch starts with no caches selected. Select individual entries, use **Select All**, or choose **Clean** on one row. **Clean All** and **Select All** include verified Direct3D and NVIDIA rows only. All other folders are scan only.
 4. Review the file list and folder paths in the confirmation dialog. Hover over long paths for the full location. **Clean now** permanently removes eligible files, bypassing the Recycle Bin. Recompiling shaders may cause temporary stutter. Clearing caches routinely can be counterproductive.
 5. **Cancel** stops further work between entries. Completed deletions remain in effect. Cleanup starts a separate inventory that can also be cancelled. **Results** reopens the last report. Expand the error log for details. Copied reports may contain private paths.
 
@@ -76,9 +77,9 @@ The original dashboard order is retained. The custom title bar uses a native Win
 
 ## Settings
 
-Preferences default to `%LOCALAPPDATA%\ShaderCacheCleaner\settings.json`. Enabling portable mode writes `ShaderCacheCleaner.portable.json` beside the executable. That file takes precedence at launch. For portable use from the first launch, place a JSON file containing `{}` with that name beside the executable. The directory must be writable to save changes. Paths are absolute and may need editing on a new PC.
+On first startup, choose **Local AppData (recommended)** to keep preferences and custom cache entries in `%LOCALAPPDATA%\ShaderCacheCleaner\settings.json`, or **Same folder as the EXE (portable)** to save them in `ShaderCacheCleaner.portable.json` beside the executable. The portable folder must be writable. Existing settings keep their location, with the beside-EXE file taking precedence if both exist. To switch, choose a location under **Settings storage** and save. Custom cache paths are absolute and may need editing on a new PC.
 
-System, Light and Dark modes are available. Selection persistence and startup scanning can be disabled independently. The confirmation setting adds a second check while retaining the mandatory path review. Reset restores default preferences and keeps custom entries.
+System, Light and Dark modes are available. Startup scanning can be disabled. The settings file saves the sort choice and last completed row order. Cache selections are kept only for the current session. The confirmation setting adds a second check while retaining the mandatory path review. Reset restores default preferences and keeps custom entries and the storage location.
 
 Use **Create desktop shortcut** and **Create Start Menu shortcut** to create or remove shortcuts for the current executable. These changes apply immediately.
 
@@ -105,7 +106,7 @@ For the isolated interactive test run `cargo test --locked desktop_fixture::desk
 
 ## Versioning and automated releases
 
-Cargo.toml is the canonical application version. Update its version, Cargo.lock, app.manifest and RELEASE_NOTES.md together for the next semantic version (for example 1.5.1). Run cargo check to refresh Cargo.lock, then run build.bat and commit the changes.
+Cargo.toml is the canonical application version. Update its version, Cargo.lock, app.manifest and RELEASE_NOTES.md together for the next semantic version (for example 1.6.1). Run cargo check to refresh Cargo.lock, then run build.bat and commit the changes.
 
 GitHub Actions runs formatting, linting, tests and builds only when `Cargo.toml` or `app.manifest` changes (or when manually dispatched). A push to the default branch publishes a release only when the Cargo version has no matching release tag. Unpublished versions can be retried by pushing a fix. The release job creates the matching version tag at the tested commit, uploads the executable, ZIP and SHA-256 checksums, and preserves existing releases. Ordinary changes at the same version never create or replace a published release. Tags and workflow-dispatch builds alone do not publish releases.
 

@@ -23,6 +23,7 @@ pub struct Progress {
     pub closing: AtomicBool,
     pub count: AtomicU64,
     pub operation: Mutex<String>,
+    active_scan: Mutex<Option<(PathBuf, u64)>>,
 }
 impl Progress {
     pub fn cancel(&self) {
@@ -33,6 +34,21 @@ impl Progress {
     }
     pub fn label(&self, msg: impl Into<String>) {
         *self.operation.lock().unwrap_or_else(|e| e.into_inner()) = msg.into();
+    }
+    fn begin_cache(&self, path: &Path) {
+        *self.active_scan.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((path.to_owned(), self.count.load(Ordering::Relaxed)));
+    }
+    fn end_cache(&self) {
+        *self.active_scan.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    pub fn scanning_cache(&self) -> Option<(PathBuf, u64)> {
+        let active = self.active_scan.lock().unwrap_or_else(|e| e.into_inner());
+        let (path, initial) = active.as_ref()?;
+        Some((
+            path.clone(),
+            self.count.load(Ordering::Relaxed).saturating_sub(*initial),
+        ))
     }
 }
 
@@ -305,6 +321,7 @@ pub fn scan(catalog: &Catalog, specs: Vec<Spec>, progress: &Progress, measure: b
         paths.insert(key);
         row.id = Some(guard.id);
         if measure {
+            progress.begin_cache(path);
             let mut errors = 0u64;
             let map = Arc::make_mut(&mut row.snapshot);
             walk(path, &row.spec, 0, progress, &mut |event| {
@@ -380,8 +397,31 @@ pub fn scan(catalog: &Catalog, specs: Vec<Spec>, progress: &Progress, measure: b
             if errors > 0 || progress.stopped() {
                 out.incomplete = true;
             }
+            progress.end_cache();
         }
         out.rows.push(row);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_counts_only_entries_in_the_active_cache() {
+        let progress = Progress::default();
+        assert!(progress.scanning_cache().is_none());
+        let first = Path::new("first");
+        let second = Path::new("second");
+        progress.count.store(11, Ordering::Relaxed);
+        progress.begin_cache(first);
+        assert_eq!(progress.scanning_cache(), Some((first.into(), 0)));
+        progress.count.fetch_add(4, Ordering::Relaxed);
+        assert_eq!(progress.scanning_cache(), Some((first.into(), 4)));
+        progress.end_cache();
+        assert!(progress.scanning_cache().is_none());
+        progress.begin_cache(second);
+        assert_eq!(progress.scanning_cache(), Some((second.into(), 0)));
+    }
 }

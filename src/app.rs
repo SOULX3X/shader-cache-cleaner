@@ -1,6 +1,6 @@
 use crate::{
     cache, cleaner,
-    config::{self, Custom, Settings},
+    config::{self, Custom, Preferences, Settings, Storage, TableOrder},
     gpu::{self, Gpu},
     logging::{self, Report},
     safety,
@@ -11,7 +11,7 @@ use crate::{
 };
 use eframe::egui;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
         Arc,
@@ -22,7 +22,16 @@ use std::{
 };
 
 pub enum Dialog {
-    Settings(Settings, bool, Shortcuts),
+    Settings {
+        settings: Settings,
+        storage: Storage,
+        shortcuts: Shortcuts,
+        error: Option<String>,
+    },
+    FirstRun {
+        storage: Storage,
+        error: Option<String>,
+    },
     Edit {
         index: Option<usize>,
         name: String,
@@ -44,15 +53,21 @@ struct Finished {
     gpus: Vec<Gpu>,
     result: Option<Report>,
 }
+enum WorkerEvent {
+    Discovered(Vec<Row>),
+    Finished(Finished),
+}
 struct Worker {
     progress: Arc<Progress>,
-    channel: Receiver<Finished>,
+    channel: Receiver<WorkerEvent>,
     thread: Option<std::thread::JoinHandle<()>>,
+    preview: Option<Vec<Row>>,
+    cleaning: bool,
 }
 
 pub struct App {
     pub settings: Settings,
-    pub portable: bool,
+    storage: Option<Storage>,
     pub selected: HashSet<PathBuf>,
     pub scan: Scan,
     pub last_scan: Option<String>,
@@ -72,9 +87,13 @@ impl App {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         catalog: cache::Catalog,
-        preferences: (Settings, bool, Option<String>),
+        preferences: Preferences,
     ) -> Self {
-        let (settings, portable, message) = preferences;
+        let Preferences {
+            settings,
+            storage,
+            message,
+        } = preferences;
         let ctx = &cc.egui_ctx;
         ui::setup(ctx);
         let logo = ctx.load_texture(
@@ -86,9 +105,9 @@ impl App {
             Default::default(),
         );
         let mut app = Self {
-            selected: settings.selected.clone(),
+            selected: HashSet::new(),
             settings,
-            portable,
+            storage,
             message,
             logo,
             scan: Scan::default(),
@@ -98,7 +117,10 @@ impl App {
             worker: None,
             catalog,
             chrome: crate::window::Chrome::install(cc),
-            dialog: None,
+            dialog: storage.is_none().then(|| Dialog::FirstRun {
+                storage: Storage::default(),
+                error: None,
+            }),
             report: None,
             updater: Updater::default(),
         };
@@ -122,11 +144,12 @@ impl App {
         };
         #[cfg(not(test))]
         let shortcuts = Shortcuts::inspect();
-        self.dialog = Some(Dialog::Settings(
-            self.settings.clone(),
-            self.portable,
+        self.dialog = Some(Dialog::Settings {
+            settings: self.settings.clone(),
+            storage: self.storage.unwrap_or_default(),
             shortcuts,
-        ));
+            error: None,
+        });
     }
     pub fn check_updates(&mut self, ctx: &egui::Context, automatic: bool) {
         #[cfg(test)]
@@ -138,14 +161,23 @@ impl App {
     pub fn update_dialog_resolved(&self) -> bool {
         match &self.dialog {
             None => true,
-            Some(Dialog::Settings(settings, portable, _)) => {
-                settings == &self.settings && *portable == self.portable
-            }
+            Some(Dialog::Settings {
+                settings, storage, ..
+            }) => settings == &self.settings && Some(*storage) == self.storage,
             _ => false,
         }
     }
     pub fn busy(&self) -> bool {
         self.worker.is_some()
+    }
+    pub fn cleaning(&self) -> bool {
+        self.worker.as_ref().is_some_and(|worker| worker.cleaning)
+    }
+    pub fn visible_rows(&self) -> &[Row] {
+        self.worker
+            .as_ref()
+            .and_then(|worker| worker.preview.as_deref())
+            .unwrap_or(&self.scan.rows)
     }
     pub fn progress(&self) -> Option<&Progress> {
         self.worker.as_ref().map(|w| w.progress.as_ref())
@@ -161,12 +193,12 @@ impl App {
         let ctx = ctx.clone();
         let custom = self.settings.custom.clone();
         let catalog = self.catalog.clone();
+        let cleaning = !targets.is_empty();
         let spawn = std::thread::Builder::new()
             .name("shader-cache-worker".into())
             .spawn(move || {
                 let start = Instant::now();
-                let mut result =
-                    (!targets.is_empty()).then(|| cleaner::clean(&catalog, &targets, &p));
+                let mut result = cleaning.then(|| cleaner::clean(&catalog, &targets, &p));
                 drop(targets);
                 if let Some(r) = &mut result {
                     // Cancellation stops deletion immediately. A fresh, separately
@@ -179,6 +211,12 @@ impl App {
                 }
                 let gpus = gpu::detect();
                 let specs = catalog.discover(&custom, &p);
+                if measure && !cleaning && !p.stopped() {
+                    // Show validated cache rows before visiting their contents.
+                    let preview = scanner::scan(&catalog, specs.clone(), &p, false);
+                    let _ = sender.send(WorkerEvent::Discovered(preview.rows));
+                    ctx.request_repaint();
+                }
                 let scan = scanner::scan(&catalog, specs, &p, measure);
                 let cancelled = p.stopped();
                 if let Some(r) = &mut result {
@@ -193,13 +231,13 @@ impl App {
                         );
                     }
                 }
-                let _ = sender.send(Finished {
+                let _ = sender.send(WorkerEvent::Finished(Finished {
                     scan,
                     measured: measure,
                     cancelled,
                     gpus,
                     result,
-                });
+                }));
                 ctx.request_repaint();
             });
         match spawn {
@@ -208,17 +246,52 @@ impl App {
                     progress,
                     channel,
                     thread: Some(thread),
+                    preview: None,
+                    cleaning,
                 })
             }
             Err(e) => self.message = Some(format!("Cannot start worker. {e}")),
         }
     }
     fn poll(&mut self, ctx: &egui::Context) {
-        let Some(worker) = &self.worker else {
+        let Some(worker) = &mut self.worker else {
             return;
         };
         match worker.channel.try_recv() {
-            Ok(finish) => {
+            Ok(WorkerEvent::Discovered(mut rows)) => {
+                // Keep the last measurement for matching roots while their
+                // replacement scan is in progress. Cleanup remains locked.
+                let mut previous: HashMap<_, _> = self
+                    .scan
+                    .rows
+                    .iter()
+                    .map(|row| ((row.spec.path.clone(), row.spec.kind.clone()), row))
+                    .collect();
+                for row in &mut rows {
+                    if let Some(old) =
+                        previous.remove(&(row.spec.path.clone(), row.spec.kind.clone()))
+                        && row.id.is_some()
+                        && row.id == old.id
+                    {
+                        let spec = row.spec.clone();
+                        *row = old.clone();
+                        row.spec = spec;
+                    }
+                }
+                // Only the finished inventory removes entries from the table.
+                rows.extend(
+                    self.scan
+                        .rows
+                        .iter()
+                        .filter(|row| {
+                            previous.contains_key(&(row.spec.path.clone(), row.spec.kind.clone()))
+                        })
+                        .cloned(),
+                );
+                worker.preview = Some(rows);
+                ctx.request_repaint();
+            }
+            Ok(WorkerEvent::Finished(finish)) => {
                 self.worker = None;
                 if !finish.cancelled {
                     self.scan = finish.scan;
@@ -254,26 +327,32 @@ impl App {
             Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(90)),
         }
     }
-    pub fn persist(&mut self, portable: bool) -> bool {
-        self.settings.selected = if self.settings.remember {
-            self.selected.clone()
-        } else {
-            HashSet::new()
-        };
+    pub fn save_settings(&mut self, settings: Settings, storage: Storage) -> std::io::Result<()> {
         #[cfg(test)]
-        if self.catalog.is_fixture() {
-            self.portable = portable;
-            return true;
+        let save = !self.catalog.is_fixture();
+        #[cfg(not(test))]
+        let save = true;
+        if save {
+            config::save(&settings, storage, self.storage)?;
         }
-        match config::save(&self.settings, portable, self.portable) {
-            Ok(()) => {
-                self.portable = portable;
-                true
-            }
-            Err(e) => {
-                self.message = Some(format!("Could not save settings. {e}"));
-                false
-            }
+        self.settings = settings;
+        self.storage = Some(storage);
+        Ok(())
+    }
+    pub fn remember_table_order(&mut self, order: TableOrder) {
+        if self.settings.table_order == order {
+            return;
+        }
+        self.settings.table_order = order;
+        // A scan can finish while Settings is open. Keep its draft in sync
+        // so saving an unrelated preference won't roll back the row order.
+        if let Some(Dialog::Settings { settings, .. }) = &mut self.dialog {
+            settings.table_order = self.settings.table_order.clone();
+        }
+        if let Some(storage) = self.storage
+            && let Err(error) = self.save_settings(self.settings.clone(), storage)
+        {
+            self.message = Some(format!("Could not save the cache display order. {error}"));
         }
     }
     pub fn edit(&mut self, index: Option<usize>) {
@@ -326,7 +405,11 @@ impl App {
         Ok(())
     }
     pub fn refresh_custom(&mut self, ctx: &egui::Context) {
-        self.persist(self.portable);
+        if let Err(error) =
+            self.save_settings(self.settings.clone(), self.storage.unwrap_or_default())
+        {
+            self.message = Some(format!("Could not save settings. {error}"));
+        }
         self.scan = Scan::default();
         self.last_scan = None;
         self.start(ctx, vec![], true);
@@ -345,7 +428,7 @@ impl App {
         }
     }
     pub fn open(&mut self, index: usize) {
-        let Some(row) = self.scan.rows.get(index) else {
+        let Some(row) = self.visible_rows().get(index) else {
             return;
         };
         let path = &row.spec.path;

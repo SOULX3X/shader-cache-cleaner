@@ -1,21 +1,12 @@
 use super::*;
-use crate::{cache::Kind, scanner::Row};
-use std::cmp::Reverse;
+use crate::{
+    cache::Kind,
+    config::{RowKey, RowSource, SortOrder, TableOrder},
+    scanner::Row,
+};
+use std::{cmp::Reverse, collections::HashMap, sync::Arc};
 
 const HEIGHT: f32 = 57.;
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum SortOrder {
-    #[default]
-    SizeLargest,
-    SizeSmallest,
-    NameAscending,
-    NameDescending,
-    FilesMost,
-    FilesFewest,
-    Provider,
-    Discovery,
-}
 
 impl SortOrder {
     const OPTIONS: [(Self, &'static str); 8] = [
@@ -47,10 +38,51 @@ fn measured(row: &Row) -> bool {
     row.id.is_some() && row.status != "Not scanned"
 }
 
-fn ordered_rows(rows: &[Row], order: SortOrder) -> Vec<usize> {
+fn source(row: &Row) -> RowSource {
+    match row.spec.kind {
+        Kind::Steam => RowSource::Steam,
+        Kind::Custom(index) => RowSource::Custom(index),
+        _ => RowSource::BuiltIn,
+    }
+}
+
+fn matches_order(rows: &[Row], indices: &[usize], order: &[RowKey]) -> bool {
+    indices.len() == order.len()
+        && indices
+            .iter()
+            .zip(order)
+            .all(|(&i, key)| rows[i].spec.path == key.path && source(&rows[i]) == key.source)
+}
+
+fn ordered_rows(rows: &[Row], order: SortOrder, previous: &[RowKey], hold: bool) -> Vec<usize> {
     // Sort only the visible index mapping. Row identities, scan snapshots and
     // cleanup order remain tied to the original inventory.
-    let mut indices: Vec<_> = (0..rows.len()).collect();
+    if order == SortOrder::Discovery && !hold {
+        return (0..rows.len()).collect();
+    }
+    let mut indices = Vec::with_capacity(rows.len());
+    if previous.is_empty() {
+        indices.extend(0..rows.len());
+    } else {
+        let positions: HashMap<_, _> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| ((row.spec.path.as_path(), source(row)), i))
+            .collect();
+        let mut included = vec![false; rows.len()];
+        for key in previous {
+            if let Some(&i) = positions.get(&(key.path.as_path(), key.source))
+                && !included[i]
+            {
+                indices.push(i);
+                included[i] = true;
+            }
+        }
+        indices.extend((0..rows.len()).filter(|&i| !included[i]));
+    }
+    if hold {
+        return indices;
+    }
     let metric = |i: usize, value: fn(&Row) -> u64| {
         let row = &rows[i];
         let known = measured(row);
@@ -178,11 +210,37 @@ fn line(ui: &mut Ui, rect: Rect, label: &str, font: FontId, color: Color32, tool
     ui.skip_ahead_auto_ids(1);
 }
 
-fn row(app: &mut App, ui: &mut Ui, c: Colors, i: usize, rect: Rect) -> bool {
-    let row = &app.scan.rows[i];
+fn scan_progress(ui: &mut Ui, c: Colors, col: &Columns, y: f32, entries: u64) {
+    let width = col.actions - col.status - 12.;
+    let label = format!("{} entries", number(entries));
+    let caption = Rect::from_min_size(pos2(col.status, y - 13.), vec2(width, 17.));
+    line(
+        ui,
+        caption,
+        &label,
+        FontId::proportional(12.),
+        c.text,
+        "Directory entries visited so far",
+    );
+    let track = Rect::from_min_size(pos2(col.status, y + 7.), vec2(width, 5.));
+    ui.painter().rect_filled(track, 2, c.line);
+    // A recursive walk discovers its total as it goes. Show activity and an
+    // actual entry count without walking the folder twice for a percentage.
+    let phase = ui.input(|input| (input.time / 1.25).fract()) as f32;
+    let segment = width * 0.32;
+    let left = track.left() - segment + phase * (width + segment);
+    let active = Rect::from_min_size(pos2(left, track.top()), vec2(segment, track.height()))
+        .intersect(track);
+    if active.is_positive() {
+        ui.painter().rect_filled(active, 2, c.primary);
+    }
+}
+
+fn row(app: &mut App, ui: &mut Ui, c: Colors, i: usize, rect: Rect, scanning: Option<u64>) {
+    let row = &app.visible_rows()[i];
     let col = Columns::new(rect);
     let y = rect.center().y;
-    let mut checked = row.ready() && app.selected.contains(&row.spec.path);
+    let checked = row.ready() && app.selected.contains(&row.spec.path);
     if ui.rect_contains_pointer(rect) || checked {
         ui.painter().rect_filled(
             rect,
@@ -196,7 +254,6 @@ fn row(app: &mut App, ui: &mut Ui, c: Colors, i: usize, rect: Rect) -> bool {
     }
     ui.painter()
         .hline(rect.x_range(), rect.bottom(), Stroke::new(1_f32, c.line));
-    let mut changed = false;
     let check = Rect::from_center_size(pos2(rect.left() + 25., y), vec2(24., 28.));
     let response = ui.interact(
         check,
@@ -242,15 +299,8 @@ fn row(app: &mut App, ui: &mut Ui, c: Colors, i: usize, rect: Rect) -> bool {
             Stroke::new(1.5_f32, Color32::WHITE),
         ));
     }
-    if row.ready() && response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-        checked = !checked;
-        changed = true;
-        if checked {
-            app.selected.insert(row.spec.path.clone());
-        } else {
-            app.selected.remove(&row.spec.path);
-        }
-    }
+    let selection = (row.ready() && response.on_hover_cursor(CursorIcon::PointingHand).clicked())
+        .then(|| row.spec.path.clone());
     let w = col.provider - col.name - 14.;
     let path = row.spec.path.to_string_lossy();
     let name = Rect::from_min_size(pos2(col.name, y - 21.), vec2(w, 22.));
@@ -310,26 +360,31 @@ fn row(app: &mut App, ui: &mut Ui, c: Colors, i: usize, rect: Rect) -> bool {
             size(row.logical)
         ));
     }
-    let tint = match row.status {
-        "Ready" => c.good,
-        "Empty" | "Not scanned" | "Scan only" => c.muted,
-        _ => c.warn,
-    };
-    let galley = paint.layout_no_wrap(
-        row.status.into(),
-        FontId::proportional(12.5),
-        if row.status == "Ready" { c.text } else { tint },
-    );
-    let badge = Rect::from_min_size(pos2(col.status, y - 12.), vec2(galley.size().x + 28., 24.));
-    paint.circle_filled(pos2(col.status + 4., y), 2.75, tint);
-    paint.galley(
-        pos2(col.status + 14., y - galley.size().y / 2.),
-        galley,
-        tint,
-    );
-    if !row.note.is_empty() {
-        ui.interact(badge, ui.id().with("note"), Sense::hover())
-            .on_hover_text(&row.note);
+    if let Some(entries) = scanning {
+        scan_progress(ui, c, &col, y, entries);
+    } else {
+        let tint = match row.status {
+            "Ready" => c.good,
+            "Empty" | "Not scanned" | "Scan only" => c.muted,
+            _ => c.warn,
+        };
+        let galley = paint.layout_no_wrap(
+            row.status.into(),
+            FontId::proportional(12.5),
+            if row.status == "Ready" { c.text } else { tint },
+        );
+        let badge =
+            Rect::from_min_size(pos2(col.status, y - 12.), vec2(galley.size().x + 28., 24.));
+        paint.circle_filled(pos2(col.status + 4., y), 2.75, tint);
+        paint.galley(
+            pos2(col.status + 14., y - galley.size().y / 2.),
+            galley,
+            tint,
+        );
+        if !row.note.is_empty() {
+            ui.interact(badge, ui.id().with("note"), Sense::hover())
+                .on_hover_text(&row.note);
+        }
     }
     let custom = if let Kind::Custom(n) = row.spec.kind {
         Some(n)
@@ -337,18 +392,22 @@ fn row(app: &mut App, ui: &mut Ui, c: Colors, i: usize, rect: Rect) -> bool {
         None
     };
     let edit = custom.is_some()
-        && icon_button(
-            ui,
-            col.actions + 14.,
-            y,
-            "\u{e70f}",
-            "Edit or remove custom cache",
-            c,
-        );
+        && ui
+            .add_enabled_ui(!app.busy(), |ui| {
+                icon_button(
+                    ui,
+                    col.actions + 14.,
+                    y,
+                    "\u{e70f}",
+                    "Edit or remove custom cache",
+                    c,
+                )
+            })
+            .inner;
     let open = row.id.is_some()
         && icon_button(ui, col.actions + 47., y, "\u{e8b7}", "Open Cache Folder", c);
     let clean = ui
-        .add_enabled_ui(row.ready(), |ui| {
+        .add_enabled_ui(row.ready() && !app.busy(), |ui| {
             ui.put(
                 Rect::from_min_size(pos2(col.actions + 68., y - 15.), vec2(63., 30.)),
                 Button::new(RichText::new("Clean").font(bold(13.))).min_size(vec2(63., 30.)),
@@ -357,22 +416,31 @@ fn row(app: &mut App, ui: &mut Ui, c: Colors, i: usize, rect: Rect) -> bool {
         .inner
         .clicked();
     if clean {
-        app.confirm(vec![row.clone()]);
+        let target = row.clone();
+        app.confirm(vec![target]);
     } else if open {
         app.open(i);
     } else if edit {
         app.edit(custom);
     }
-    changed
+    if let Some(path) = selection {
+        if checked {
+            app.selected.remove(&path);
+        } else {
+            app.selected.insert(path);
+        }
+    }
 }
 
 pub(super) fn show(app: &mut App, ui: &mut Ui, c: Colors) {
-    let mut changed = false;
     let sort_id = Id::new("cache-sort-order");
     let previous_order = ui
         .data(|data| data.get_temp::<SortOrder>(sort_id))
-        .unwrap_or_default();
+        .unwrap_or(app.settings.table_order.sort);
     let mut order = previous_order;
+    let display_id = Id::new("cache-row-display-order");
+    let previous = ui.data(|data| data.get_temp::<Arc<Vec<RowKey>>>(display_id));
+    let scanning = app.progress().and_then(|p| p.scanning_cache());
     let height = (ui.available_height() - 66.).max(140.);
     card(c).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -381,27 +449,33 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, c: Colors) {
             ui.set_height(61.);
             ui.add_space(17.);
             ui.label(RichText::new("Caches").font(bold(18.)));
-            ui.label(RichText::new(app.scan.rows.len().to_string()).color(c.muted));
+            ui.label(RichText::new(app.visible_rows().len().to_string()).color(c.muted));
             ui.add_space(12.);
             if ui
                 .link("Select All")
                 .on_hover_text("Select all verified, eligible caches")
                 .clicked()
             {
-                for r in &app.scan.rows {
-                    if r.ready() {
-                        app.selected.insert(r.spec.path.clone());
-                    }
-                }
-                changed = true;
+                let paths: Vec<_> = app
+                    .visible_rows()
+                    .iter()
+                    .filter(|r| r.ready())
+                    .map(|r| r.spec.path.clone())
+                    .collect();
+                app.selected.extend(paths);
             }
             if ui.link("Deselect All").clicked() {
                 app.selected.clear();
-                changed = true;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(16.);
-                if secondary(ui, "Add Custom Cache", "\u{e710}").clicked() {
+                if ui
+                    .add_enabled_ui(!app.busy(), |ui| {
+                        secondary(ui, "Add Custom Cache", "\u{e710}")
+                    })
+                    .inner
+                    .clicked()
+                {
                     app.edit(None);
                 }
                 sort_menu(ui, &mut order);
@@ -434,7 +508,10 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, c: Colors) {
         // Use whole visible rows at the two scroll limits.
         let visible = (free / HEIGHT).round().max(1.);
         let row_height = (free / visible).clamp(50., 64.);
-        if app.scan.rows.is_empty() {
+        if app.visible_rows().is_empty() {
+            if !app.busy() {
+                ui.data_mut(|data| data.remove::<Arc<Vec<RowKey>>>(display_id));
+            }
             ui.allocate_ui_with_layout(
                 vec2(ui.available_width(), free),
                 Layout::centered_and_justified(Direction::TopDown),
@@ -450,7 +527,32 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, c: Colors) {
                 },
             );
         } else {
-            let indices = ordered_rows(&app.scan.rows, order);
+            let previous = previous
+                .as_deref()
+                .map_or(app.settings.table_order.rows.as_slice(), Vec::as_slice);
+            let rows = app.visible_rows();
+            let measured = !app.busy() && app.last_scan.is_some();
+            let indices = ordered_rows(rows, order, previous, !measured && order == previous_order);
+            let changed = !matches_order(rows, &indices, previous);
+            let saved = &app.settings.table_order;
+            let save =
+                measured && (order != saved.sort || !matches_order(rows, &indices, &saved.rows));
+            if changed || save {
+                let keys: Vec<_> = indices
+                    .iter()
+                    .map(|&i| RowKey {
+                        path: rows[i].spec.path.clone(),
+                        source: source(&rows[i]),
+                    })
+                    .collect();
+                if save {
+                    app.remember_table_order(TableOrder {
+                        sort: order,
+                        rows: keys.clone(),
+                    });
+                }
+                ui.data_mut(|data| data.insert_temp(display_id, Arc::new(keys)));
+            }
             let mut scroll = ScrollArea::vertical()
                 .max_height(free)
                 .auto_shrink([false, false]);
@@ -460,21 +562,21 @@ pub(super) fn show(app: &mut App, ui: &mut Ui, c: Colors) {
             scroll.show_rows(ui, row_height, indices.len(), |ui, range| {
                 for visible in range {
                     let i = indices[visible];
+                    let entries = scanning.as_ref().and_then(|(path, entries)| {
+                        (path == &app.visible_rows()[i].spec.path).then_some(*entries)
+                    });
                     let (rect, _) = ui.allocate_exact_size(
                         vec2(ui.available_width(), row_height),
                         Sense::hover(),
                     );
                     ui.push_id(i, |ui| {
-                        changed |= row(app, ui, c, i, rect);
+                        row(app, ui, c, i, rect, entries);
                     });
                 }
             });
         }
     });
     ui.data_mut(|data| data.insert_temp(sort_id, order));
-    if changed && app.settings.remember {
-        app.persist(app.portable);
-    }
 }
 
 #[cfg(test)]
@@ -507,36 +609,109 @@ mod tests {
             row("Missing", Kind::Custom(1), 0, 0, "Missing", false),
         ];
         assert_eq!(
-            ordered_rows(&rows, SortOrder::default()),
+            ordered_rows(&rows, SortOrder::default(), &[], false),
             [1, 2, 0, 4, 3, 5]
         );
         assert_eq!(
-            ordered_rows(&rows, SortOrder::SizeSmallest),
+            ordered_rows(&rows, SortOrder::SizeSmallest, &[], false),
             [4, 0, 1, 2, 3, 5]
         );
         assert_eq!(
-            ordered_rows(&rows, SortOrder::FilesMost),
+            ordered_rows(&rows, SortOrder::FilesMost, &[], false),
             [2, 0, 1, 4, 3, 5]
         );
         assert_eq!(
-            ordered_rows(&rows, SortOrder::FilesFewest),
+            ordered_rows(&rows, SortOrder::FilesFewest, &[], false),
             [4, 1, 0, 2, 3, 5]
         );
         assert_eq!(
-            ordered_rows(&rows, SortOrder::NameAscending),
+            ordered_rows(&rows, SortOrder::NameAscending, &[], false),
             [1, 2, 4, 5, 3, 0]
         );
         assert_eq!(
-            ordered_rows(&rows, SortOrder::NameDescending),
+            ordered_rows(&rows, SortOrder::NameDescending, &[], false),
             [0, 3, 5, 4, 2, 1]
         );
-        assert_eq!(ordered_rows(&rows, SortOrder::Provider), [1, 2, 5, 4, 0, 3]);
         assert_eq!(
-            ordered_rows(&rows, SortOrder::Discovery),
+            ordered_rows(&rows, SortOrder::Provider, &[], false),
+            [1, 2, 5, 4, 0, 3]
+        );
+        assert_eq!(
+            ordered_rows(&rows, SortOrder::Discovery, &[], false),
             [0, 1, 2, 3, 4, 5]
         );
         assert_eq!(rows[0].spec.name, "zulu");
         assert_eq!(rows[2].spec.path, dir.path().join("Beta"));
+    }
+
+    #[test]
+    fn scan_keeps_existing_positions_until_new_sizes_are_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = crate::safety::pin(dir.path()).unwrap().id;
+        let make = |name: &str, bytes| {
+            let mut row = Row::new(Spec {
+                name: name.into(),
+                path: dir.path().join(name),
+                kind: Kind::Steam,
+            });
+            row.id = Some(id);
+            row.status = "Scan only";
+            row.bytes = bytes;
+            row
+        };
+        let mut rows = [make("B", 400), make("New", 300), make("A", 200)];
+        let previous = [
+            RowKey {
+                path: dir.path().join("A"),
+                source: RowSource::Steam,
+            },
+            RowKey {
+                path: dir.path().join("B"),
+                source: RowSource::Steam,
+            },
+        ];
+        assert_eq!(
+            ordered_rows(&rows, SortOrder::SizeLargest, &previous, true),
+            [2, 0, 1]
+        );
+        assert_eq!(
+            ordered_rows(&rows, SortOrder::SizeLargest, &previous, false),
+            [0, 1, 2]
+        );
+        rows[0].bytes = 200;
+        rows[1].bytes = 100;
+        assert_eq!(
+            ordered_rows(&rows, SortOrder::SizeLargest, &previous, false),
+            [2, 0, 1]
+        );
+    }
+
+    #[test]
+    fn reopened_table_keeps_the_second_largest_row_in_place_until_measurement() {
+        let make = |name: &str| {
+            Row::new(Spec {
+                name: name.into(),
+                path: name.into(),
+                kind: Kind::Custom(0),
+            })
+        };
+        let discovered = [make("Small"), make("Largest"), make("Second")];
+        let saved = TableOrder {
+            sort: SortOrder::SizeLargest,
+            rows: ["Largest", "Second", "Small"]
+                .into_iter()
+                .map(|path| RowKey {
+                    path: path.into(),
+                    source: RowSource::Custom(0),
+                })
+                .collect(),
+        };
+        let reloaded: TableOrder =
+            serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert_eq!(
+            ordered_rows(&discovered, reloaded.sort, &reloaded.rows, true),
+            [1, 2, 0]
+        );
     }
 
     #[test]

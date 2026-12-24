@@ -12,7 +12,7 @@ use windows_sys::{
     core::GUID,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Format {
     Direct3D,
     Nvidia,
@@ -178,7 +178,7 @@ impl Catalog {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Verified(Format),
     Driver(&'static str),

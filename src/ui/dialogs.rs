@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::Settings;
+use crate::config::{Settings, Storage};
 use crate::shortcuts::{self, Location};
 
 fn display_name(ui: &mut Ui, name: &mut String) {
@@ -62,6 +62,29 @@ fn details(ui: &mut Ui, log: &crate::logging::Log) {
     });
 }
 
+fn storage_options(ui: &mut Ui, storage: &mut Storage, c: Colors) {
+    for (value, label, explanation, path) in [
+        (
+            Storage::LocalAppData,
+            "Local AppData (recommended)",
+            "Keep settings for this Windows account, even if you move the EXE.",
+            r"%LOCALAPPDATA%\ShaderCacheCleaner\settings.json",
+        ),
+        (
+            Storage::BesideExecutable,
+            "Same folder as the EXE (portable)",
+            "Keep settings with this copy of the app. The folder must be writable.",
+            "ShaderCacheCleaner.portable.json",
+        ),
+    ] {
+        ui.radio_value(storage, value, label);
+        ui.indent(value as u8, |ui| {
+            ui.label(RichText::new(explanation).color(c.muted).size(13.));
+            ui.label(RichText::new(path).monospace().color(c.muted).size(12.));
+        });
+    }
+}
+
 pub(super) fn show(app: &mut App, ctx: &Context, c: Colors) {
     let Some(mut dialog) = app.dialog.take() else {
         return;
@@ -73,7 +96,21 @@ pub(super) fn show(app: &mut App, ctx: &Context, c: Colors) {
         ui.set_width(if matches!(dialog,Dialog::Confirm{..}){610.}else{475.});
         ui.spacing_mut().item_spacing.y=8.;
         match &mut dialog {
-            Dialog::Settings(s,portable,shortcuts)=>{
+            Dialog::FirstRun { storage, error }=>{
+                heading(ui,"Choose where to save settings");
+                ui.label("Shader Cache Cleaner saves preferences and custom cache entries in the location you choose. You can change it later in Settings.");
+                storage_options(ui,storage,c);
+                if let Some(error)=error {ui.colored_label(c.warn,error);}
+                right(ui,|ui|{
+                    if primary(ui,"Continue",true).clicked(){
+                        match app.save_settings(app.settings.clone(),*storage){
+                            Ok(())=>close=true,
+                            Err(e)=>*error=Some(format!("Could not save settings. {e}")),
+                        }
+                    }
+                });
+            }
+            Dialog::Settings { settings: s, storage, shortcuts, error }=>{
                 ui.horizontal(|ui|{
                     heading(ui,"Settings");
                     ui.with_layout(Layout::right_to_left(Align::Center),|ui|{github::link(ui,c);});
@@ -86,12 +123,12 @@ pub(super) fn show(app: &mut App, ctx: &Context, c: Colors) {
                     }
                 });
                 ui.separator();
-                ui.checkbox(&mut s.remember,"Remember selected caches");
                 ui.checkbox(&mut s.auto_scan,"Scan automatically on launch");
                 ui.checkbox(&mut s.extra_confirm,"Require an extra confirmation before cleaning");
                 ui.label(RichText::new("Every cleanup shows a list of folders for review.").color(c.muted).size(13.));
-                ui.checkbox(portable,"Portable configuration");
-                ui.label(RichText::new(if *portable{"Save preferences beside the executable."}else{"Save preferences in Local AppData."}).color(c.muted).size(13.));
+                ui.separator();
+                ui.label(RichText::new("Settings storage").font(bold(14.)));
+                storage_options(ui,storage,c);
                 ui.separator();
                 ui.label(RichText::new("Shortcuts (apply immediately)").font(bold(14.)));
                 shortcut_checkbox(ui,"Create desktop shortcut",Location::Desktop,&mut shortcuts.desktop,&mut shortcuts.error);
@@ -105,17 +142,17 @@ pub(super) fn show(app: &mut App, ctx: &Context, c: Colors) {
                 ui.label(RichText::new(app.updater.status()).color(c.muted).size(13.));
                 ui.separator();
                 if ui.link("Reset settings").on_hover_text("Restore defaults and keep custom cache entries").clicked(){
-                    *s=Settings{custom:s.custom.clone(),..Default::default()};
-                    *portable=false;
+                    *s=Settings{custom:s.custom.clone(),table_order:s.table_order.clone(),..Default::default()};
                     theme(ctx,s.theme);
                 }
                 });
+                if let Some(error)=error {ui.colored_label(c.warn,error);}
                 right(ui,|ui|{
                     if primary(ui,"Save",true).clicked(){
-                        let old=app.settings.clone();
-                        app.settings=s.clone();
-                        if !app.persist(*portable){app.settings=old;}
-                        close=true;
+                        match app.save_settings(s.clone(),*storage){
+                            Ok(())=>close=true,
+                            Err(e)=>*error=Some(format!("Could not save settings. {e}")),
+                        }
                     }
                     if secondary(ui,"Cancel","").clicked(){close=true;}
                 });
@@ -133,7 +170,7 @@ pub(super) fn show(app: &mut App, ctx: &Context, c: Colors) {
                         if name.trim().is_empty(){*name=folder.file_name().unwrap_or_default().to_string_lossy().into_owned();}
                     }
                 });
-                ui.label(RichText::new("Custom folders are scan only in v1.5.0. Choose a dedicated shader cache subfolder. Removing the entry keeps all files.").color(c.muted));
+                ui.label(RichText::new("Custom folders are scan only in v1.6.0. Choose a dedicated shader cache subfolder. Removing the entry keeps all files.").color(c.muted));
                 if let Some(i)=*index && i<app.settings.custom.len() && ui.link("Remove entry").on_hover_text("Remove this entry from the list and keep all files").clicked(){
                     let old=app.settings.custom.remove(i);
                     app.selected.remove(&old.path);
@@ -201,8 +238,8 @@ pub(super) fn show(app: &mut App, ctx: &Context, c: Colors) {
             }
         }
     });
-    if close || modal.should_close() {
-        if matches!(dialog, Dialog::Settings(..)) {
+    if close || (!matches!(dialog, Dialog::FirstRun { .. }) && modal.should_close()) {
+        if matches!(dialog, Dialog::Settings { .. }) {
             theme(ctx, app.settings.theme);
         }
     } else {

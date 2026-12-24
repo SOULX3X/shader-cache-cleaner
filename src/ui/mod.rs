@@ -24,10 +24,12 @@ fn header(app: &mut App, ui: &mut Ui, c: Colors) {
                 .color(c.muted),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_enabled_ui(!app.busy(), |ui| {
+            ui.add_enabled_ui(!app.cleaning(), |ui| {
                 if secondary(ui, "Settings", "\u{e713}").clicked() {
                     app.open_settings();
                 }
+            });
+            ui.add_enabled_ui(!app.busy(), |ui| {
                 if secondary(ui, "Scan", "\u{e72c}").clicked() {
                     app.start(ui.ctx(), vec![], true);
                 }
@@ -220,7 +222,7 @@ pub fn draw(app: &mut App, ctx: &Context) {
                         .on_hover_text(message);
                 });
             }
-            ui.add_enabled_ui(!app.busy(), |ui| table::show(app, ui, c));
+            ui.add_enabled_ui(!app.cleaning(), |ui| table::show(app, ui, c));
             ui.add_space(8.);
             footer(app, ui, c);
         });
